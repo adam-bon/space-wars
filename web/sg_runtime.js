@@ -1,0 +1,343 @@
+// sg_runtime.js - browser side of the SwinGame stand-in (Emscripten --pre-js).
+//
+// Holds everything the C side (lib/swingame_web.c) reaches through EM_JS:
+// the canvas, preloaded images/fonts/sounds, keyboard and mouse state, the
+// text-entry box SwinGame draws for start_reading_text, and a game clock
+// that stops while the tab is hidden.
+
+var SG = {
+  canvas: null,
+  ctx: null,
+  // The canvas has SCALE pixels per game pixel, so text and @2x images stay
+  // sharp on high-DPI screens and in fullscreen. The game still works in
+  // its own w x h units.
+  SCALE: 2,
+  w: 0,
+  h: 0,
+  images: [],          // id -> ImageBitmap/HTMLImageElement
+  imageDensity: [],    // id -> pixels per game pixel: 2 for name@2x.png, else 1
+  imageByFile: {},     // lower-case file name -> id
+  fontFaces: {},       // lower-case file name -> CSS family
+  fonts: [],           // id -> {family, size, ascent}
+  sounds: [],          // id -> AudioBuffer
+  soundByFile: {},     // lower-case file name -> id
+  playing: [],         // id -> number of instances playing
+  audio: null,
+  master: null,
+  muted: false,
+
+  // input
+  queue: [],
+  keys: new Set(),     // SDL 1.2 key codes currently down
+  releaseNext: new Set(),
+  clicked: new Set(),
+  mouse: { x: 0, y: 0 },
+  reading: null,       // {text, max, font, color, x, y} while reading text
+  readText: '',
+
+  // clock: milliseconds of visible time since start, as SwinGame's GetTicks
+  t0: performance.now(),
+  hiddenSince: null,
+  hiddenTotal: 0,
+  now: function () {
+    var t = SG.hiddenSince !== null ? SG.hiddenSince : performance.now();
+    return t - SG.t0 - SG.hiddenTotal;
+  },
+
+  lastFullscreenToggle: -1e9,
+};
+
+// ---------------------------------------------------------------- loading
+
+SG.resourceUrl = function (folder, file) {
+  return 'Resources/' + folder + '/' + file.toLowerCase();
+};
+
+SG.loadAll = async function (manifest, onProgress) {
+  var jobs = [];
+  var done = 0;
+  var total = manifest.images.length + manifest.fonts.length + manifest.sounds.length;
+  function tick() { done++; if (onProgress) onProgress(done, total); }
+
+  SG.audio = new (window.AudioContext || window.webkitAudioContext)();
+  SG.master = SG.audio.createGain();
+  SG.master.connect(SG.audio.destination);
+
+  manifest.images.forEach(function (f) {
+    jobs.push(new Promise(function (resolve, reject) {
+      var img = new Image();
+      img.onload = function () {
+        var m = /@(\d+)x\.\w+$/.exec(f);
+        SG.imageByFile[f] = SG.images.length;
+        SG.images.push(img);
+        SG.imageDensity.push(m ? +m[1] : 1);
+        tick(); resolve();
+      };
+      img.onerror = function () { reject(new Error('could not load image ' + f)); };
+      img.src = SG.resourceUrl('images', f);
+    }));
+  });
+  manifest.fonts.forEach(function (f) {
+    jobs.push(fetch(SG.resourceUrl('fonts', f)).then(function (r) {
+      if (!r.ok) throw new Error('could not load font ' + f);
+      return r.arrayBuffer();
+    }).then(function (buf) {
+      var family = 'sg-' + f.replace(/\W/g, '-');
+      var face = new FontFace(family, buf);
+      return face.load().then(function (loaded) {
+        document.fonts.add(loaded);
+        SG.fontFaces[f] = family;
+        tick();
+      });
+    }));
+  });
+  manifest.sounds.forEach(function (f) {
+    jobs.push(fetch(SG.resourceUrl('sounds', f)).then(function (r) {
+      if (!r.ok) throw new Error('could not load sound ' + f);
+      return r.arrayBuffer();
+    }).then(function (buf) {
+      return new Promise(function (resolve, reject) {
+        SG.audio.decodeAudioData(buf, resolve, reject);
+      });
+    }).then(function (audioBuf) {
+      SG.soundByFile[f] = SG.sounds.length;
+      SG.sounds.push(audioBuf);
+      SG.playing.push(0);
+      tick();
+    }));
+  });
+  await Promise.all(jobs);
+};
+
+// ---------------------------------------------------------------- graphics
+
+SG.openWindow = function (w, h, caption) {
+  SG.canvas = document.getElementById('canvas');
+  SG.w = w;
+  SG.h = h;
+  SG.canvas.width = w * SG.SCALE;
+  SG.canvas.height = h * SG.SCALE;
+  SG.ctx = SG.canvas.getContext('2d', { alpha: false });
+  SG.ctx.setTransform(SG.SCALE, 0, 0, SG.SCALE, 0, 0);
+  SG.ctx.imageSmoothingQuality = 'high';
+  if (caption) document.title = caption;
+};
+
+SG.css = function (c) {
+  // SwinGame colours are 0xAARRGGBB
+  var a = ((c >>> 24) & 255) / 255, r = (c >>> 16) & 255, g = (c >>> 8) & 255, b = c & 255;
+  return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+};
+
+SG.clear = function (c) {
+  var ctx = SG.ctx;
+  ctx.fillStyle = SG.css(c);
+  ctx.fillRect(0, 0, SG.w, SG.h);
+};
+
+// An image's size in game pixels.
+SG.imageWidth = function (id) { return Math.round(SG.images[id].width / SG.imageDensity[id]); };
+SG.imageHeight = function (id) { return Math.round(SG.images[id].height / SG.imageDensity[id]); };
+
+SG.drawImage = function (id, x, y) {
+  var img = SG.images[id];
+  if (img) SG.ctx.drawImage(img, Math.round(x), Math.round(y), SG.imageWidth(id), SG.imageHeight(id));
+};
+
+// Writes the image's opacity mask (1 = solid pixel) into wasm memory.
+SG.imageMask = function (id, ptr) {
+  var img = SG.images[id];
+  var w = SG.imageWidth(id), h = SG.imageHeight(id);
+  var c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  var cx = c.getContext('2d');
+  cx.drawImage(img, 0, 0, w, h);
+  var px = cx.getImageData(0, 0, w, h).data;
+  for (var i = 0, n = w * h; i < n; i++) HEAPU8[ptr + i] = px[i * 4 + 3] !== 0 ? 1 : 0;
+};
+
+SG.loadFont = function (file, size) {
+  var family = SG.fontFaces[file.toLowerCase()];
+  if (!family) { console.warn('SwinGame: font not found: ' + file); family = 'monospace'; }
+  for (var i = 0; i < SG.fonts.length; i++) {
+    if (SG.fonts[i].family === family && SG.fonts[i].size === size) return i;
+  }
+  var css = size + 'px "' + family + '"';
+  SG.ctx.font = css;
+  var m = SG.ctx.measureText('Hgjy');
+  var ascent = m.fontBoundingBoxAscent !== undefined ? m.fontBoundingBoxAscent : size * 0.8;
+  SG.fonts.push({ family: family, size: size, css: css, ascent: ascent });
+  return SG.fonts.length - 1;
+};
+
+// SDL_ttf draws a line of text with its top edge at y.
+SG.drawText = function (fontId, text, c, x, y) {
+  var f = SG.fonts[fontId];
+  if (!f || !text) return;
+  var ctx = SG.ctx;
+  ctx.font = f.css;
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = SG.css(c);
+  ctx.fillText(text, Math.round(x), Math.round(y + f.ascent));
+};
+
+// SwinGame draws the text being typed just before the screen is shown.
+SG.drawCollectedText = function () {
+  var r = SG.reading;
+  if (r && r.text) SG.drawText(r.font, r.text, r.color, r.x, r.y);
+};
+
+SG.setCursor = function (visible) {
+  if (SG.canvas) SG.canvas.style.cursor = visible ? 'default' : 'none';
+};
+
+SG.toggleFullScreen = function () {
+  // key_down() stays true for every frame Alt+Enter is held, so ignore
+  // repeats for half a second.
+  var t = performance.now();
+  if (t - SG.lastFullscreenToggle < 500) return;
+  SG.lastFullscreenToggle = t;
+  var stage = document.getElementById('stage');
+  try {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (stage.requestFullscreen) stage.requestFullscreen().catch(function () {});
+  } catch (e) { /* the browser said no; carry on windowed */ }
+};
+
+// ---------------------------------------------------------------- audio
+
+SG.playSound = function (id) {
+  var buf = SG.sounds[id];
+  if (!buf || !SG.audio) return;
+  var src = SG.audio.createBufferSource();
+  src.buffer = buf;
+  src.connect(SG.master);
+  SG.playing[id]++;
+  src.onended = function () { SG.playing[id]--; };
+  src.start();
+};
+
+SG.setMuted = function (m) {
+  SG.muted = m;
+  if (SG.master) SG.master.gain.value = m ? 0 : 1;
+};
+
+// ---------------------------------------------------------------- input
+
+SG.KEYS = {
+  Enter: 13, NumpadEnter: 13, Escape: 27, Backspace: 8, Tab: 9, Space: 32, Delete: 127,
+  ArrowUp: 273, ArrowDown: 274, ArrowRight: 275, ArrowLeft: 276,
+  ShiftRight: 303, ShiftLeft: 304, ControlRight: 305, ControlLeft: 306,
+  AltRight: 307, AltLeft: 308,
+};
+SG.keyCode = function (e) {
+  if (SG.KEYS[e.code] !== undefined) return SG.KEYS[e.code];
+  var m = /^Key([A-Z])$/.exec(e.code);
+  if (m) return m[1].toLowerCase().charCodeAt(0);
+  m = /^Digit([0-9])$/.exec(e.code);
+  if (m) return m[1].charCodeAt(0);
+  return 0;
+};
+
+SG.toCanvas = function (clientX, clientY) {
+  var r = SG.canvas.getBoundingClientRect();
+  return {
+    x: (clientX - r.left) * SG.w / r.width,
+    y: (clientY - r.top) * SG.h / r.height,
+  };
+};
+
+SG.attachInput = function () {
+  window.addEventListener('keydown', function (e) {
+    var code = SG.keyCode(e);
+    // keep Alt from opening the browser's menu, and keys from scrolling the page
+    if (code === 307 || code === 308 || code === 32 || (code >= 273 && code <= 276) || code === 8) e.preventDefault();
+    SG.queue.push({ t: 'down', code: code, key: e.key });
+  });
+  window.addEventListener('keyup', function (e) {
+    SG.queue.push({ t: 'up', code: SG.keyCode(e) });
+  });
+  window.addEventListener('blur', function () { SG.queue.push({ t: 'blur' }); });
+  window.addEventListener('pointermove', function (e) {
+    if (!SG.canvas) return;
+    var p = SG.toCanvas(e.clientX, e.clientY);
+    SG.queue.push({ t: 'move', x: p.x, y: p.y });
+  });
+  window.addEventListener('pointerdown', function (e) {
+    if (!SG.canvas) return;
+    var p = SG.toCanvas(e.clientX, e.clientY);
+    SG.queue.push({ t: 'move', x: p.x, y: p.y });
+  });
+  window.addEventListener('pointerup', function (e) {
+    if (!SG.canvas || e.target !== SG.canvas) return;
+    var p = SG.toCanvas(e.clientX, e.clientY);
+    SG.queue.push({ t: 'move', x: p.x, y: p.y });
+    SG.queue.push({ t: 'click', button: e.button === 0 ? 1 : e.button === 1 ? 2 : e.button === 2 ? 3 : 0 });
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) SG.hiddenSince = performance.now();
+    else if (SG.hiddenSince !== null) { SG.hiddenTotal += performance.now() - SG.hiddenSince; SG.hiddenSince = null; }
+  });
+};
+
+// SwinGame's ProcessEvents: apply everything that happened since last time.
+SG.processEvents = function () {
+  SG.clicked.clear();
+  // a key pressed and released within one frame still counts as down for that frame
+  SG.releaseNext.forEach(function (k) { SG.keys.delete(k); });
+  SG.releaseNext.clear();
+  var pressedNow = new Set();
+  var q = SG.queue;
+  SG.queue = [];
+  for (var i = 0; i < q.length; i++) {
+    var ev = q[i];
+    if (ev.t === 'down') {
+      SG.keys.add(ev.code);
+      pressedNow.add(ev.code);
+      SG.textKey(ev);
+    } else if (ev.t === 'up') {
+      if (pressedNow.has(ev.code)) SG.releaseNext.add(ev.code);
+      else SG.keys.delete(ev.code);
+    } else if (ev.t === 'blur') {
+      SG.keys.clear();
+    } else if (ev.t === 'move') {
+      SG.mouse.x = ev.x; SG.mouse.y = ev.y;
+    } else if (ev.t === 'click') {
+      SG.clicked.add(ev.button);
+    }
+  }
+};
+
+// Text entry, as SwinGame's StartReadingText / ReadingText / TextReadAsASCII.
+SG.startReading = function (c, max, font, x, y) {
+  SG.reading = { text: '', max: max, font: font, color: c, x: x, y: y };
+  SG.readText = '';
+};
+SG.textKey = function (ev) {
+  var r = SG.reading;
+  if (!r) return;
+  if (ev.code === 13) { SG.readText = r.text; SG.reading = null; }
+  else if (ev.code === 27) { SG.readText = ''; SG.reading = null; }
+  else if (ev.code === 8) { r.text = r.text.slice(0, -1); SG.readText = r.text; }
+  else if (ev.key && ev.key.length === 1 && ev.key >= ' ' && ev.key <= '~' && r.text.length < r.max) {
+    r.text += ev.key; SG.readText = r.text;
+  }
+};
+
+// ---------------------------------------------------------------- waiting
+
+// Resolves after ms, but never while the tab is hidden: the game simply
+// pauses in a background tab, and SG.now() leaves out the hidden time.
+SG.sleep = function (ms) {
+  return new Promise(function (resolve) {
+    setTimeout(function wake() {
+      if (!document.hidden) return resolve();
+      document.addEventListener('visibilitychange', function again() {
+        if (!document.hidden) { document.removeEventListener('visibilitychange', again); resolve(); }
+      });
+    }, Math.max(0, ms));
+  });
+};
+SG.nextFrame = function () {
+  return new Promise(function (resolve) { requestAnimationFrame(function () { resolve(); }); });
+};

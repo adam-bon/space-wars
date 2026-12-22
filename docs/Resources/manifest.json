@@ -1,0 +1,27 @@
+{
+ "images": [
+  "alienbullet.png",
+  "ammo.png",
+  "background@2x.png",
+  "charger.png",
+  "gameover@2x.png",
+  "menu@2x.png",
+  "player.png",
+  "playerbullet.png",
+  "shield.png",
+  "shooter.png",
+  "small_shield.png",
+  "stalker.png"
+ ],
+ "fonts": [
+  "retro.ttf"
+ ],
+ "sounds": [
+  "bullet.wav",
+  "explosion.wav",
+  "game_over.wav",
+  "laser_recharge.wav",
+  "shield_active.wav",
+  "shield_impact.wav"
+ ]
+}

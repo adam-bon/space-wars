@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Space Wars</title>
+<link rel="icon" type="image/png" href="Resources/images/player.png">
+<meta name="description" content="Space Wars, a C game from a 2017 uni assignment, running in the browser with WebAssembly.">
+<style>
+  @font-face { font-family: "Retro"; src: url("Resources/fonts/retro.ttf") format("truetype"); }
+  :root { --bg: #05060a; --fg: #c9cbd6; --dim: #7c8092; --lime: #b5e61d; --line: #1d2030; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); }
+  body {
+    min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 24px 16px 32px;
+  }
+  header { width: min(800px, 100%); display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+  h1 { font: 28px "Retro", monospace; letter-spacing: 2px; margin: 0; color: var(--lime); }
+  header .meta { color: var(--dim); font-size: 13px; text-align: right; }
+  #stage {
+    position: relative; width: min(800px, 100%); aspect-ratio: 4 / 3;
+    background: #000; border: 1px solid var(--line); border-radius: 4px; overflow: hidden;
+  }
+  #stage:fullscreen { width: 100vw; height: 100vh; border: 0; border-radius: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  #stage:fullscreen canvas { width: min(100vw, calc(100vh * 4 / 3)); height: auto; aspect-ratio: 4 / 3; }
+  #overlay {
+    position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 18px; background: rgba(0, 0, 0, 0.82); text-align: center; padding: 24px; cursor: default;
+  }
+  #overlay.hidden { display: none; }
+  #overlay .title { font: 44px "Retro", monospace; color: var(--lime); letter-spacing: 3px; }
+  #overlay .msg { color: var(--fg); max-width: 34em; }
+  #overlay button {
+    font: 18px "Retro", monospace; color: #000; background: var(--lime); border: 0; border-radius: 3px;
+    padding: 12px 28px; cursor: pointer;
+  }
+  #overlay button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+  #bar { width: 0; height: 3px; background: var(--lime); transition: width 0.15s; }
+  #barwrap { width: 240px; height: 3px; background: var(--line); }
+  .controls { width: min(800px, 100%); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 20px; margin-top: 12px; color: var(--dim); font-size: 13px; }
+  .controls kbd { font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--fg); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 3px; padding: 1px 5px; }
+  .controls .buttons { display: flex; gap: 8px; }
+  .controls button { font: inherit; color: var(--fg); background: transparent; border: 1px solid var(--line); border-radius: 3px; padding: 4px 10px; cursor: pointer; }
+  .controls button:hover { border-color: var(--dim); }
+  .about { width: min(800px, 100%); margin-top: 22px; color: var(--dim); font-size: 13px; border-top: 1px solid var(--line); padding-top: 14px; }
+  .about p { margin: 0 0 6px; }
+  .about a { color: var(--fg); }
+</style>
+</head>
+<body>
+<header>
+  <h1>SPACE WARS</h1>
+  <div class="meta">C &middot; SwinGame &middot; 2017</div>
+</header>
+
+<div id="stage">
+  <canvas id="canvas" width="800" height="600" oncontextmenu="event.preventDefault()"></canvas>
+  <div id="overlay">
+    <div class="title">SPACE WARS</div>
+    <div class="msg" id="msg">Loading&hellip;</div>
+    <div id="barwrap"><div id="bar"></div></div>
+    <button id="play" hidden>Play</button>
+  </div>
+</div>
+
+<div class="controls">
+  <div>Move <kbd>mouse</kbd> &nbsp; Fire <kbd>click</kbd> &nbsp; Full screen <kbd>Alt</kbd>+<kbd>Enter</kbd> &nbsp; Menu <kbd>Esc</kbd></div>
+  <div class="buttons">
+    <button id="mute" type="button">Sound: on</button>
+    <button id="fs" type="button">Full screen</button>
+  </div>
+</div>
+
+<div class="about">
+  <p>A uni assignment from 2017, written in C with Swinburne's SwinGame library and compiled to WebAssembly to run in the browser. The game code is unchanged; only the SwinGame library underneath it is new.</p>
+  <p id="source"></p>
+</div>
+
+<script>
+  var STORE_KEY = 'spacewars.high_scores.v2';
+  var overlay = document.getElementById('overlay');
+  var msg = document.getElementById('msg');
+  var bar = document.getElementById('bar');
+  var play = document.getElementById('play');
+
+  function showMessage(title, text, buttonText, onClick) {
+    overlay.classList.remove('hidden');
+    overlay.querySelector('.title').textContent = title;
+    msg.textContent = text;
+    document.getElementById('barwrap').hidden = true;
+    play.hidden = !buttonText;
+    if (buttonText) { play.textContent = buttonText; play.onclick = onClick; play.focus(); }
+  }
+
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    print: function (t) { console.log(t); },
+    printErr: function (t) { console.warn(t); },
+    preRun: [function () {
+      addRunDependency('swingame-assets');
+      (async function () {
+        try {
+          var manifest = await (await fetch('Resources/manifest.json')).json();
+          await SG.loadAll(manifest, function (done, total) { bar.style.width = (100 * done / total) + '%'; });
+
+          // high scores: the browser's saved copy, or the empty starting table
+          var scores = null;
+          try { scores = localStorage.getItem(STORE_KEY); } catch (e) {}
+          if (!scores) scores = await (await fetch('high_scores.dat')).text();
+          FS.writeFile('/high_scores.dat', scores);
+          var saved = scores;
+          setInterval(function () {
+            try {
+              var now = FS.readFile('/high_scores.dat', { encoding: 'utf8' });
+              if (now !== saved) { localStorage.setItem(STORE_KEY, now); saved = now; }
+            } catch (e) {}
+          }, 1000);
+
+          SG.attachInput();
+          msg.textContent = '';
+          document.getElementById('barwrap').hidden = true;
+          play.hidden = false;
+          play.focus();
+          play.onclick = function () {
+            SG.audio.resume();
+            overlay.classList.add('hidden');
+            removeRunDependency('swingame-assets');
+          };
+        } catch (e) {
+          console.error(e);
+          showMessage('SPACE WARS', 'Something went wrong while loading: ' + e.message);
+        }
+      })();
+    }],
+    onGameFinished: function () {
+      SG.setCursor(true);
+      showMessage('THANKS FOR PLAYING', 'You quit from the main menu.', 'Play again', function () { location.reload(); });
+    },
+    onAbort: function (what) {
+      showMessage('SPACE WARS', 'The game stopped unexpectedly (' + what + '). Reload the page to try again.');
+    },
+  };
+
+  document.getElementById('mute').onclick = function () {
+    SG.setMuted(!SG.muted);
+    this.textContent = SG.muted ? 'Sound: off' : 'Sound: on';
+    this.blur();
+  };
+  document.getElementById('fs').onclick = function () {
+    var stage = document.getElementById('stage');
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (stage.requestFullscreen) stage.requestFullscreen();
+    this.blur();
+  };
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>

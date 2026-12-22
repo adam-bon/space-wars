@@ -1,0 +1,38 @@
+# Space Wars
+
+A top-down space shooter I wrote in C for a uni assignment at Swinburne (COS60006) in 2017, using Swinburne's SwinGame library. It now runs in the browser.
+
+**Play it:** https://adam-bon.github.io/space-wars/
+
+Move with the mouse, click to fire, <kbd>Alt</kbd>+<kbd>Enter</kbd> for full screen, <kbd>Esc</kbd> to go back to the menu. Shooters fly in from the sides and fire at you, chargers dive down the screen, and stalkers home in on you. Pick up ammo and shields as they drift past. The wave goes up at 25 seconds, 1 minute and 2 minutes, and so do the points you earn for staying alive.
+
+## Running it in a browser
+
+SwinGame (built on SDL 1.2) has no WebAssembly version, so [`lib/`](lib) has a small stand-in for the 43 SwinGame functions the game calls. They have the same names and signatures, but run on the browser's canvas, input events and Web Audio. The game code itself is untouched. [Emscripten](https://emscripten.org)'s Asyncify lets its original blocking game loops run in a browser tab.
+
+A few details carried over from the original:
+
+- **Speed.** Everything in the game moves a fixed amount per frame, so frame timing decides how fast it plays. `refresh_screen_restrict_fps` copies the timing logic from the `SGSDK.dll` the game shipped with, and the game runs at the same 60 frames a second.
+- **Collisions** are pixel-perfect, like SwinGame's.
+- **High scores** start from an empty table and are saved in each player's browser.
+- `alien_bullet.wav` is loaded but was never in the game's folder and is never played, in 2017 or now.
+
+## Layout
+
+```
+src/SpaceWars.c         the game
+lib/                    the SwinGame stand-in for the browser
+web/                    the page around the game and the browser half of the stand-in
+Resources/              the game's images, font and sounds (name@2x.png = drawn at half size, for sharpness)
+high_scores.dat         the empty high scores table each player starts with
+docs/                   the built site that GitHub Pages serves
+```
+
+## Building
+
+With [Emscripten](https://emscripten.org/docs/getting_started/downloads.html) installed:
+
+```sh
+./build.sh                      # builds into docs/
+python3 -m http.server -d docs  # then open http://localhost:8000
+```

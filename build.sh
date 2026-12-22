@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Builds the web version of Space Wars into docs/ (served by GitHub Pages).
+# Needs Emscripten (emcc) on the PATH.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+OUT=docs
+mkdir -p "$OUT/Resources"
+
+# The game's main() is renamed so lib/swingame_web.c can wrap it.
+emcc -c src/SpaceWars.c -o "$OUT/../build_spacewars.o" -Ilib -std=c99 -O2 -Dmain=spacewars_main
+emcc "$OUT/../build_spacewars.o" lib/swingame_web.c \
+  -Ilib -std=c99 -O2 \
+  -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536 \
+  -sFORCE_FILESYSTEM=1 \
+  -sALLOW_MEMORY_GROWTH=1 -sTOTAL_STACK=1048576 -sMINIFY_HTML=0 \
+  --pre-js web/sg_runtime.js \
+  --shell-file web/shell.html \
+  -o "$OUT/index.html"
+
+# Game assets, with lower-case file names (Windows didn't care about case;
+# web servers do), plus a manifest so the page can preload them.
+rm -rf "$OUT/Resources"
+for kind in images fonts sounds; do
+  mkdir -p "$OUT/Resources/$kind"
+  for f in Resources/$kind/*; do
+    cp "$f" "$OUT/Resources/$kind/$(basename "$f" | tr 'A-Z' 'a-z')"
+  done
+done
+python3 - "$OUT/Resources" > "$OUT/Resources/manifest.json" <<'EOF'
+import json, os, sys
+root = sys.argv[1]
+print(json.dumps({k: sorted(os.listdir(os.path.join(root, k))) for k in ("images", "fonts", "sounds")}, indent=1))
+EOF
+cp high_scores.dat "$OUT/high_scores.dat"
+touch "$OUT/.nojekyll"
+rm -f "$OUT/../build_spacewars.o"
+echo "Built $OUT/"

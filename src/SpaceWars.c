@@ -1,0 +1,1334 @@
+/*
+ * Space Wars
+ * Adam Bonarrigo - COS60006, Swinburne University, 2017
+ *
+ * Runs in the browser: build.sh compiles it with Emscripten against the
+ * small SwinGame stand-in in lib/, which draws on the browser's canvas.
+ * The high scores start empty (high_scores.dat) and the web build keeps
+ * them in each player's browser.
+ */
+
+//Notes:
+
+//player needs a shield. Boolean. IF active, immune to death. deactivates when hit. find blue aura.
+//there are three boolean functions for detecting collisions between different artefacts - this could be reduced to one.
+
+
+#include <stdio.h>
+#include <stdbool.h>
+#include <ctype.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <math.h>
+#include <string.h>
+#include "SwinGame.h"
+#include "terminal_user_input.h"
+
+#define MAX_HIGH_SCORES 10
+#define SCORE_TIME_DELAY 1 //how many seconds need to pass before the score is incremented
+#define SPEED 5
+#define BULLET_SPEED 20
+#define MAX_BULLETS 10
+#define MAX_ALIENS 20 //<-MUST be divisible by 4!
+#define MAX_ITEMS 2
+#define MAX_ALIEN_BULLET_SPEED 3
+
+
+typedef enum alien_kind {shooter, charger, stalker} alien_kind; //type of alien
+
+typedef enum item_kind {ammo, shield} item_kind; //the pickups/powerups
+
+typedef struct item {
+
+//items will drop which the aid the player
+
+    bool active;
+    bitmap bmp;
+    enum item_kind kind;
+    int x, y;
+    int dx, dy;
+    int spawn_time;
+    timer item_timer;
+
+} item_data;
+
+typedef struct bullet {
+//
+// The player can fire at enemies and vice versa. each bullet has it's own properties
+//
+    bool active;         //has the bullet been fired?
+    bitmap bmp;          //the bullet's bitmap
+    int x, y;            //a location
+    int dy;              //a y movement
+} bullet;
+
+typedef struct alien_data {
+//
+// Each alien ship on the screen has these values
+//
+    bool alive;             //is this alien alive?
+    bitmap bmp;             //the bitmap
+    enum alien_kind kind;   //a kind of alien
+    int x, y;               //an x and y location
+    int dx, dy;             //an x and y movement            
+    bullet alien_bullet[MAX_BULLETS]; //some aliens fire multiple bullets
+    int bullet_cooldown;    //the delay between shots
+    int spawn_time;         //the delay before they spawn
+    timer alien_timer;     //used to trigger spawns and bullets           
+
+} alien_data;
+
+
+typedef struct player_data {
+//
+// The player controls a spaceship while avoiding and shooting enemies - this is the associated data
+//
+    int x, y;                          //the location of the player
+    int ammo;                         //how many bullets the player has left
+    bitmap bmp;                         //the player's bitmap
+    bullet player_bullet[MAX_BULLETS];  //players can fire an array of bullets           
+    int shield;                         //how many shields are active
+    bool alive;                         //is the player alive?
+
+} player_data;
+
+typedef struct high_score{
+//to record high scores.
+
+    my_string name;                    //name of the player
+    int score;                          //score of the player
+    int name_xpos;                     //x position on screen where name will be drawn
+    int score_xpos;                      //x position on screen where name will be drawn
+    int ypos;                          //y position on screen where name + score will be drawn
+
+
+} high_score;
+
+typedef struct game_data {
+//
+// The game's overall data
+//
+    int score;
+    int wave;                         
+    player_data player;                 // There is one player
+    alien_data aliens[MAX_ALIENS];      // There is an array of aliens
+    item_data items;                    // Items spawn with aid the player
+    timer game_time;                     // Keeps track over overall game time
+    timer score_timer;                  //this is used to increase the players score as time passes. This one will be reset each time the score is incrememted.
+    high_score high_scores[MAX_HIGH_SCORES];
+
+} game_data;
+
+
+
+
+void load_resources()
+//
+// Load the game's resources
+//
+{
+    load_bitmap_named("menu", "menu@2x.png");
+   
+    load_bitmap_named("background", "background@2x.png");
+    load_bitmap_named("player", "player.png");
+    load_bitmap_named("playerbullet", "playerbullet.png");
+    load_bitmap_named("alienbullet", "alienbullet.png");
+
+    load_bitmap_named("shooter", "shooter.png");
+    load_bitmap_named("charger", "charger.png");
+    load_bitmap_named("stalker", "stalker.png");
+
+    load_bitmap_named("ammo", "ammo.png");
+    load_bitmap_named("small_shield", "small_shield.png");
+    load_bitmap_named("shield", "shield.png");
+
+    load_bitmap_named("gameover", "gameover@2x.png");
+
+    load_sound_effect_named("explosion", "explosion.wav");
+    load_sound_effect_named("bullet", "bullet.wav");
+    load_sound_effect_named("alien_bullet", "alien_bullet.wav");
+    load_sound_effect_named("laser_recharge", "laser_recharge.wav");
+    load_sound_effect_named("shield_active", "shield_active.wav");
+    load_sound_effect_named("shield_impact", "shield_impact.wav");
+    load_sound_effect_named("game_over", "game_over.wav");
+}
+
+
+bitmap alien_bitmap(alien_kind kind)
+//
+// Gets the bitmap for indicated alien kind
+//
+{
+    bitmap result;
+
+    switch (kind)
+    {
+        case shooter: result = bitmap_named("shooter");
+                    break;
+        case charger: result = bitmap_named("charger");
+                    break;
+        case stalker: result = bitmap_named("stalker");
+                    break;
+
+        default: result = 0;
+    }
+    return result;
+}
+
+bullet setup_bullet(bool is_players)
+//function to initialise a bullet.
+{
+    bullet result;
+
+    if (is_players)
+    {
+        result.active = false;
+        result.bmp = bitmap_named("playerbullet");
+        result.dy = BULLET_SPEED;
+    }
+    else
+    {
+        result.active = false;
+        result.bmp = bitmap_named("alienbullet");
+        result.dy = rnd_upto(10)+5;
+    }
+
+
+    return result;
+}      
+
+alien_kind random_alien_kind()
+//assign a random alien kind
+{
+   alien_kind result;
+   result = (alien_kind) rnd_upto(3);
+
+    return result;
+}
+
+alien_data random_alien()
+//
+// Generate a random alien
+//
+{
+    int i;
+
+    alien_data result;
+
+    result.alive = false;
+
+    result.kind = (alien_kind) random_alien_kind();
+    result.bmp = alien_bitmap(result.kind);
+
+    result.alien_timer = create_timer();
+    start_timer(result.alien_timer);
+
+    for (i = 0; i < MAX_BULLETS; i++)
+    {
+        result.alien_bullet[i] = setup_bullet(false);
+        result.bullet_cooldown = rnd_upto(3) + 1;
+    }
+
+
+
+    return result;
+
+}
+
+
+void setup_aliens(alien_data aliens[])
+//
+// Initialise all of the aliens in the game
+// 
+{
+    int i;
+
+    for (i = 0; i < MAX_ALIENS/4; i++)
+    {
+        aliens[i] = random_alien();
+        aliens[i].spawn_time = rnd_upto(20) + 5; //first wave - random spawn time between 5 and 24 seconds
+    }
+
+    for (i = i; i < MAX_ALIENS/4*2; i++)
+    {
+        aliens[i] = random_alien();
+        aliens[i].spawn_time = rnd_upto(35) + 25; //second wave - random spawn time between 25 and 59 seconds
+    }
+
+    for (i = i; i < MAX_ALIENS/4*3; i++)
+    {
+        aliens[i] = random_alien();
+        aliens[i].spawn_time = rnd_upto(60) + 60; //third wave - random spawn time between 60 and 119 seconds
+    }
+
+    for (i = i; i < MAX_ALIENS; i++)
+    {
+        aliens[i] = random_alien();
+        aliens[i].spawn_time = rnd_upto(30) + 120; //fourth wave random spawn time between 120 and 149 seconds
+    }
+}
+
+
+
+bitmap item_bitmap(item_kind kind)
+//
+// Gets the bitmap for indicated item kind
+//
+{
+    bitmap result;
+
+    switch (kind)
+    {
+        case ammo: result = bitmap_named("ammo");
+                    break;
+        case shield: result = bitmap_named("small_shield");
+                    break;
+
+        default: result = 0;
+    }
+    return result;
+}
+
+void random_item(item_data *item)
+//
+// Initialise the items/pickups
+// 
+{
+
+        item->active = false;
+        item->kind = rnd_upto(2); //random chance for a shield or ammo to spawn
+
+        item->bmp = item_bitmap(item->kind);
+        item->item_timer = create_timer();
+        start_timer(item->item_timer);
+        item->spawn_time = 10;
+        
+}
+
+void setup_player(player_data *player)
+//initiliase the player record with all the required data.
+{
+    int i;
+
+    player->bmp = bitmap_named("player");
+    player->x = round((screen_width() - bitmap_width(player->bmp)) / 2);
+    player->y = screen_height() - bitmap_height(player->bmp);
+    player->ammo = 5;
+    player->shield = 0;
+
+    for (i = 0; i < MAX_BULLETS; i++)
+    {
+        player->player_bullet[i] = setup_bullet(true);
+    }
+
+}
+
+void setup_game(game_data *game)
+//
+// Initialise the game data
+//
+{
+    game->score = 0;
+    game->wave = 1;
+    game->game_time = create_timer();
+    game->score_timer = create_timer();
+    start_timer(game->game_time);
+    start_timer(game->score_timer);
+    setup_aliens(game->aliens);
+    random_item(&game->items);
+    setup_player(&game->player);
+   
+}
+
+bool offscreen(bitmap bmp, int x, int y)
+//check if bitmap is off screen
+{
+    bool result = false;
+
+    if( x < -bitmap_width(bmp)) //offscreen left
+    {
+        result = true;
+    }
+    else if(x > screen_width()) //offscreen right
+    {
+        result = true;
+    }
+    else if(y < - bitmap_height(bmp)) //offscreen top
+    {
+        result = true;
+    }
+    else if(y > screen_height()) //offscreen bottom
+    {
+       result = true;
+    }
+
+    return result;
+}
+
+
+void change_direction(bitmap bmp, int *x, int *dx)
+//if the bitmap hits the edge of the screen, go the other way.
+
+{
+    if (*x < 0) //offscreen left
+    {
+    	*x = 1;
+        *dx = -*dx;
+    }
+
+    else if (*x > (screen_width() - bitmap_width(bmp))) //offscreen right
+    {
+        *x = (screen_width() - bitmap_width(bmp));
+        *dx = -*dx;
+    }			
+
+}
+
+void fire_alien_bullet(bullet b[], alien_data *alien)
+//handles alien bullets
+{    
+	int i;
+
+	for (i = 0; i < MAX_BULLETS; i++)
+    {
+    	if (!b[i].active)
+       	//loop through each bullet until an inactive bullet is found, then fire it by setting it to active and set it's location at the player position.
+        {
+            b[i].active = true;
+            b[i].x = alien->x + bitmap_width(alien->bmp)/2 - 12;
+            b[i].y = alien->y;
+            break;
+        }
+    }
+
+    play_sound_effect_named("bullet");
+}
+
+void fire_player_bullet(bullet b[], player_data *player)
+//handles player bulets
+{
+    int i;
+
+    if (player->ammo > 0)
+    {
+        for (i = 0; i < MAX_BULLETS; i++)
+        {
+            if (!b[i].active)
+                //loop through each bullet until an inactive bullet is found, then fire it by setting it to active and set it's location at the alien ship's position.
+            {
+                b[i].active = true;
+                player->ammo --;
+                b[i].x = player->x + bitmap_width(player->bmp)/2 - 12;
+                b[i].y = player->y;
+                break;
+            
+            }
+        }
+        play_sound_effect_named("bullet");
+   }
+}
+
+void handle_input(player_data *player)
+{
+//if the mouse is on the screen, set the player position to the mouse, otherwise limit it to the edge of the screen. Without this, that player can
+//hide half of their ship off the screen to dodge bullets    
+    process_events();
+
+    if( (mouse_x() < (screen_width()- bitmap_width(player->bmp)/2) ) && (mouse_x() > (bitmap_width(player->bmp)/2)) )
+    {	
+    	player->x = mouse_x() - bitmap_width(player->bmp)/2;
+    }
+    else if( mouse_x() > screen_width() - bitmap_width(player->bmp))
+	{
+    	player->x = (screen_width() - bitmap_width(player->bmp)); 
+    }
+    else if( mouse_x() < bitmap_width(player->bmp))
+    {
+    	player->x = 0;
+    }
+
+    if( (mouse_y() < (screen_height() - bitmap_height(player->bmp)/2) ) && (mouse_y() > (bitmap_height(player->bmp)/2)) )
+    {
+    	player->y = mouse_y() - bitmap_height(player->bmp)/2;
+    }
+    else if( mouse_y() > screen_height() - bitmap_height(player->bmp))
+    {
+    	player->y = (screen_height() - bitmap_height(player->bmp)); 
+    }
+    else if( mouse_y() < bitmap_height(player->bmp) )
+    {
+    	player->y = 0;
+    }
+    //below is a keyboard alternative:
+    //if (key_down(VK_LEFT))
+    //    player->x -= SPEED;
+    //if (key_down(VK_RIGHT))
+    //    player->x += SPEED;
+    //if (key_down(VK_UP))
+    //    player->y -= SPEED;
+    //if (key_down(VK_DOWN))
+    //    player->y += SPEED;
+    
+    if (mouse_clicked(LEFT_BUTTON))
+    {
+        fire_player_bullet(player->player_bullet, player);
+    }
+
+    if( ( key_down(VK_RALT) || key_down(VK_LALT) ) && key_down(VK_RETURN) )
+    //allow toggle of full screen with ALT + ENTER
+    {
+        toggle_full_screen();
+    }
+    
+}
+
+
+void draw_player(player_data player)
+//render the player and any active bullets
+{
+    int i;
+
+    if (player.shield > 0)
+    {
+        draw_bitmap_named("shield", player.x - 18, player.y - 10);
+    }
+
+    draw_bitmap(player.bmp, player.x, player.y);
+
+    for (i = 0; i < MAX_BULLETS; i++)
+    {
+        if (player.player_bullet[i].active)
+        {
+            draw_bitmap(player.player_bullet[i].bmp, player.player_bullet[i].x, player.player_bullet[i].y);
+        }
+    }
+}
+
+void draw_items(item_data item)
+//render any items/pickups that have spawned
+{
+    
+    if (item.active)
+    {
+        draw_bitmap(item.bmp, item.x, item.y);
+    }
+
+}
+
+void draw_aliens(alien_data alien)
+//render aliens that have spawned
+{
+	int i;
+	
+	if (alien.alive)
+    {
+    	draw_bitmap(alien.bmp, alien.x, alien.y);
+    }
+
+    for (i = 0; i < MAX_BULLETS; i++)
+    {
+        if (alien.alien_bullet[i].active)
+        {
+            draw_bitmap(alien.alien_bullet[i].bmp, alien.alien_bullet[i].x, alien.alien_bullet[i].y);
+        }
+    }
+}
+
+void draw_game(const game_data *game)
+//the the main game, including the background, score and stats
+{
+    int i;
+
+    char strscore[12];
+    char strtime[12];
+    char strwave[12];
+    char strammo[12];
+    char strshield[12];
+
+    //sprintf converts integers in the game data struct to strings and stores them in the array of character variables declared above.
+    //we can them use them to draw text to the GUI as per below.
+    sprintf(strscore, "%d", game->score);
+    sprintf(strtime, "%d", timer_ticks(game->game_time)/1000);
+    sprintf(strwave, "%d", game->wave);
+    sprintf(strammo, "%d", game->player.ammo);
+    sprintf(strshield, "%d", game->player.shield);
+    
+    clear_screen_to(ColorBlack);
+    draw_bitmap_named("background", 0,0);
+
+    draw_player (game->player);
+    draw_items (game->items);
+    
+    for (i = 0; i < MAX_ALIENS; i++)
+    {    
+            draw_aliens(game->aliens[i]);
+    }
+
+    draw_text("Score: ",  ColorYellow, load_font("retro.ttf", 24), 0, 0);
+    draw_text(strscore, ColorYellow, load_font("retro.ttf", 24), 90, 0);
+    
+    //draw_text("Ammo: ",  ColorYellow, load_font("retro.ttf", 24), 0, 570);
+    draw_bitmap_named("small_shield", 5, 512);
+    draw_text(strshield, ColorYellow, load_font("retro.ttf", 24), 50, 512);
+    draw_bitmap_named("ammo", 5, 550);
+    draw_text(strammo, ColorYellow, load_font("retro.ttf", 24), 50, 550);
+
+    draw_text("Timer: ",  ColorYellow, load_font("retro.ttf", 24), 650, 550);
+    draw_text(strtime, ColorYellow, load_font("retro.ttf", 24), 755, 550);
+    draw_text("Wave: ",  ColorYellow, load_font("retro.ttf", 24), 650, 570);
+    draw_text(strwave, ColorYellow, load_font("retro.ttf", 24), 755, 570);
+
+ 
+    refresh_screen();
+}
+
+
+void update_bullet(bullet *b, bool is_players)
+//update position of a bullet
+{
+    if(b->active)
+    {
+    	if(is_players)
+    	{
+        	b->y -= b->dy;
+        	if(b->y < 0)
+        	{
+            	b->active = false;
+            }
+        }
+        else
+        {
+        	b->y += b->dy;
+        	//printf("%d\n", b->y);
+        	if(b->y > screen_height())
+        	{
+            	b->active = false;
+            }	      
+    	}
+	}
+}
+
+
+void kill_alien(alien_data *alien)
+//procedure to "kill" the alien and set up a new random alien which will spawn after some time has passed.
+{
+
+    alien->alive = false;
+    reset_timer(alien->alien_timer);
+    alien->spawn_time = rnd_upto(11) + 5; //dead aliens respawn between 5 and 15 seconds after being destroyed
+}
+
+void kill_player(player_data *player)
+//kill the player if they are hit and have no shield up
+{
+    //the game waits here until the explosion sound has finished
+    play_sound_effect_named("explosion");
+    do
+    {
+        delay(1000);
+    } while (sound_effect_playing(sound_effect_named("explosion") ) );
+
+    player->alive = false;
+}
+
+
+void update_player(player_data *player)
+//Update any active bullets in the array fired by the player
+{
+    int i;
+
+    for( i = 0; i < MAX_BULLETS; i++)
+    {
+        update_bullet(&player->player_bullet[i], true);
+    }
+}
+
+void update_shooter(alien_data *shooter)
+//update the shooter alien kind.
+{
+    int i;
+
+    if(!shooter->alive)
+    {
+        if(timer_ticks(shooter->alien_timer)/1000 > shooter->spawn_time)
+        //If not alive, spawn if game timer exceeds spawn timer and assign it's location and movement
+        {
+            shooter->alive = true;
+            shooter->dx = round(rnd() * 20 - 10); // -3 to +3 
+            shooter->y = 0;
+            if ((rnd_upto(2)) == 0)
+            {
+                shooter->x = -10;
+            }
+            else
+            {
+                shooter->x = screen_width() +10;  
+            }
+            reset_timer(shooter->alien_timer);
+        }
+    }
+    else
+    {  
+     //if alive, update its movement, and fire bullets if the timer exceeds the bullet cooldown
+       shooter->x += shooter->dx;
+
+       change_direction(shooter->bmp, &shooter->x, &shooter->dx);
+       
+       if ((timer_ticks(shooter->alien_timer)/1000) > shooter->bullet_cooldown)
+       {
+            fire_alien_bullet(shooter->alien_bullet, shooter);
+            reset_timer(shooter->alien_timer);
+
+       }
+
+    }
+
+    //its bullets keep flying even after the shooter has been killed
+    for( i = 0; i < MAX_BULLETS; i++)
+    {
+        update_bullet(&shooter->alien_bullet[i], false);
+    }
+
+}
+
+void update_charger(alien_data *charger)
+//update the charger alien kind.
+{
+
+    if(!charger->alive)
+    {
+        if(timer_ticks(charger->alien_timer)/1000 > charger->spawn_time)
+        //If not alive, spawn if game timer exceeds spawn timer and assign it's location and movement
+        {
+            charger->alive = true;
+            charger->y = -bitmap_height(charger->bmp);
+            charger->x = rnd_upto(screen_width() - bitmap_width(charger->bmp));
+            charger->dy = (rnd_upto(10) + 5);
+            reset_timer(charger->alien_timer);
+        }
+    }
+    else
+        //if alive, update movement, if offscreen, kill the alien so it respawns.
+    {  
+        charger->y += charger->dy;
+        if( offscreen(charger->bmp, charger->x, charger->y) )
+        {
+            kill_alien(charger);
+        }
+
+    }
+
+}
+
+void update_stalker(alien_data *stalker, const player_data *player)
+{
+//update the stalker alien kind.
+
+    if(!stalker->alive)
+    {
+        if(timer_ticks(stalker->alien_timer)/1000 > stalker->spawn_time)
+         //If not alive, spawn if game timer exceeds spawn timer and assign it's location and movement
+        {
+            stalker->alive = true;
+            stalker->y = -bitmap_height(stalker->bmp);
+            stalker->x = rnd_upto(screen_width() - bitmap_width(stalker->bmp));
+            stalker->dx = rnd_upto(3) + 1;
+            stalker->dy = stalker->dx;
+            reset_timer(stalker->alien_timer);
+        }
+    }
+    else
+    //this enemy chases the player
+    {  
+        if(stalker->x < player->x)
+        {
+            stalker->x += stalker->dx;
+        }
+        else if(stalker->x > player->x)
+        {
+            stalker->x -= stalker->dx;
+        }
+        
+        if(stalker->y < player->y)
+        {
+            stalker->y += stalker->dy;
+        }
+        else if (stalker->y > player->y)
+        {
+            stalker->y -= stalker->dy;
+        }
+    }
+
+}
+
+void update_aliens(alien_data *alien, player_data *player)
+//depending on what kind of alien is passed in, call the relevant procedure for that alien to update it.
+{
+    switch (alien->kind)
+    {
+        case shooter:
+            update_shooter(alien);
+        break;
+        case charger: 
+            update_charger(alien);
+        break;
+        case stalker:
+            update_stalker(alien, player);
+        break;
+        default: update_shooter(alien);
+    
+    }
+
+
+}
+
+void update_items(item_data *item)
+//If i decide to add more than 2 powerups, use case statement instead of if.
+{
+
+    if(!item->active)
+    {
+        if(timer_ticks(item->item_timer)/1000 > item->spawn_time)
+        {
+            item->active = true;
+            item->x = rnd_upto(screen_width());
+            item->y = rnd_upto(screen_height());
+            if( item->x < screen_width()/2 )
+            //The below determines which direction the spawned item will move. If spawned left of the centre of the screen, the item will move right and vice versa.
+            //if spawned above the center of the screen, it will move down and vice versa. Otherwise items were unfairly spawning and moving off the screen which
+            //was unfair for the player
+            {
+                item->dx = rnd_upto(4); //rand movement between 0 and 3
+            }
+            else
+            {
+                item->dx = rnd_upto(4) * -1; //rand movement between 0 and -3
+            }
+            if(item->y < screen_height()/2 )
+            {
+                item->dy = rnd_upto(4); //rand movement between 0 and 3
+            }
+            else
+            {
+                item->dy = rnd_upto(4) * -1; //rand movement between 0 and -3
+            }
+
+            reset_timer(item->item_timer);
+        }
+    }
+    else
+    {  
+        item->x += item->dx;
+        item->y += item->dy;
+        if( offscreen(item->bmp, item->x, item->y) )
+        {
+            random_item(item);
+        }
+
+    }
+
+}
+
+bool alien_hit_player(const alien_data *alien, const player_data *player)
+{
+//
+// Has the alien hit the player?
+//
+    bool result = false;
+    result = bitmap_collision(alien->bmp, alien->x, alien->y, player->bmp, player->x, player->y);
+
+    return result;
+}
+
+bool bullet_hit_alien(const alien_data *alien,  const bullet *player_bullet)
+{
+//
+// Has a bullet hit an alien?
+//
+    bool result = false;
+
+    if(player_bullet->active)
+    {
+    	result = bitmap_collision(alien->bmp, alien->x, alien->y, player_bullet->bmp, player_bullet->x, player_bullet->y);
+    }
+
+    return result;
+}
+
+bool bullet_hit_player(const player_data *player,  const bullet *alien_bullet)
+{
+//
+// Has the player been hit by the alien's bullet?
+//
+    bool result = false;
+
+    if(alien_bullet->active)
+    {
+    	result = bitmap_collision(player->bmp, player->x, player->y, alien_bullet->bmp, alien_bullet->x, alien_bullet->y);
+    }
+
+    return result;
+}
+
+
+void check_alien_collision(alien_data *alien, player_data *player, int *score, timer time)
+//
+// Check collisions between an alien, the player and bullets
+//
+{
+    int i;
+
+    if (alien_hit_player(alien, player) && alien->alive)
+    //only kill the player if the shield isn't active, otherwise just deactivate the shield.
+    {
+        if(player->shield > 0)
+        {
+            play_sound_effect_named("shield_impact");
+            player->shield --;
+        }
+        else
+        {
+            kill_player(player);
+            
+        }
+        alien->alive = false;
+    }
+
+   
+    for(i = 0; i < MAX_BULLETS; i++)
+    {
+        if(bullet_hit_alien(alien, &player->player_bullet[i]) && alien->alive)
+        {
+        	play_sound_effect_named("explosion");
+            kill_alien(alien);
+        	*score += 50;
+        	player->player_bullet[i].active = false;
+
+        }
+        
+        //only shooters fire, so only their bullets can hit the player
+        if(alien->kind == shooter)
+        {
+            if(bullet_hit_player(player, &alien->alien_bullet[i]))
+             //only kill the player if the shield isn't active, otherwise just deactivate the shield.
+            {
+                if(player->shield > 0)
+                {
+                    play_sound_effect_named("shield_impact");
+                    player->shield --;
+                    *score += 50;
+                }
+            
+                else
+                {   
+                    kill_player(player);
+           
+                }
+            
+                alien->alien_bullet[i].active = false;
+            }        
+        }   
+    }
+}
+
+bool item_hit_player(const player_data *player,  const item_data *item)
+{
+//
+// Has the player picked up an item
+//
+    bool result = false;
+
+    if(item->active)
+    {
+        result = bitmap_collision(player->bmp, player->x, player->y, item->bmp, item->x, item->y);
+    }
+
+    return result;
+}
+
+void check_item_collision(item_data *item, player_data *player, int *score)
+//
+// Check collisions between an item and a player
+//
+{
+
+    if (item_hit_player(player, item) && item->active)
+    {
+        switch (item->kind)
+        {
+            case ammo: 
+            {
+                player->ammo += 5;
+                play_sound_effect_named("laser_recharge");
+                *score += 50;
+                random_item(item);
+
+            }
+            break;
+            case shield: 
+            {
+                player->shield += 1;
+                play_sound_effect_named("shield_active");
+                *score += 50;
+                random_item(item);
+            }
+            break;
+        }
+            
+           
+    }
+
+}
+
+void update_game(game_data *game)
+//update all of the game data
+{
+    int i;
+
+    update_player(&game->player);
+
+    for (i = 0; i < MAX_ALIENS; i++)
+    {
+        check_alien_collision(&game->aliens[i], &game->player, &game->score, game->game_time);
+        update_aliens(&game->aliens[i], &game->player);
+       
+    }
+
+    update_items(&game->items);
+    check_item_collision(&game->items, &game->player, &game->score);
+
+    //increase score increment each second the player survives if a new wave is reached:
+    //(the score timer has to pass more than SCORE_TIME_DELAY whole seconds, so points come every 2 seconds)
+  
+
+    if( timer_ticks(game->game_time)/1000 >= 120)
+    {
+        game->wave = 4;
+        if(timer_ticks(game->score_timer)/1000 > SCORE_TIME_DELAY)
+        {
+            game->score += 20;
+            reset_timer(game->score_timer);
+        }
+    }
+    else if( timer_ticks(game->game_time)/1000 >= 60)
+    {
+        game->wave = 3;
+        if(timer_ticks(game->score_timer)/1000 > SCORE_TIME_DELAY)
+        {
+            game->score += 15;
+            reset_timer(game->score_timer);
+        }
+    }
+    else if( timer_ticks(game->game_time)/1000 >= 25)
+    {
+        game->wave = 2;
+        if(timer_ticks(game->score_timer)/1000 > SCORE_TIME_DELAY)
+        {
+            game->score += 10;
+            reset_timer(game->score_timer);
+        }
+    }
+    else
+    {    
+        if(timer_ticks(game->score_timer)/1000 > SCORE_TIME_DELAY)
+        {
+            game->score += 5;
+            reset_timer(game->score_timer);
+        }
+    }
+    
+
+}
+
+void populate_file_scores(FILE *file_ptr, high_score a_score)
+//writes a single score record to the file
+
+{
+
+    fprintf(file_ptr, "%s\n", a_score.name.str);
+    fprintf(file_ptr, "%d\n", a_score.score);
+}
+
+void write_scores_to_file(high_score high_scores[])
+//does exactly that!
+{
+
+    FILE *file_ptr;
+    int i;
+
+    if ((file_ptr = fopen("high_scores.dat", "w")) == NULL)
+    printf("File could not be opened");
+    else
+
+    for (i = 0; i < MAX_HIGH_SCORES; i++)
+    {
+        populate_file_scores(file_ptr, high_scores[i]);
+    }
+
+    fclose(file_ptr);
+
+}
+
+void update_high_scores(my_string name, int player_score, high_score high_scores[], int position)
+//move all existing scores down one spot from the position where the player's score will be inserted,
+//then insert the players score into the table.
+{
+    int i;
+
+    for(i = MAX_HIGH_SCORES -1; i > position; i--)
+    {
+        strncpy(high_scores[i].name.str, high_scores[i-1].name.str, 256);    
+        high_scores[i].score = high_scores[i-1].score;
+    
+    }
+    
+    strncpy(high_scores[position].name.str, name.str, 256); //cannot assign directly to arrays of strings - need to use strncpy instead
+    high_scores[position].score = player_score;
+
+    write_scores_to_file(high_scores);
+}
+
+void game_over(int player_score, high_score high_scores[])
+{
+    //check if player score is higher than any existing scores in the table. If so, update the table of high scores. Logic set out so that scores will always be in descending order.
+    int i, position;
+    bool new_high_score = false;
+    my_string name;
+ 
+    show_mouse();
+
+    play_sound_effect_named("game_over");
+
+
+    for(i = 0; i < MAX_HIGH_SCORES; i++)
+    {
+        if(player_score > high_scores[i].score && !new_high_score) 
+        {
+            new_high_score = true;
+            position = i;
+        }
+    }
+    
+    do
+    {
+       if(new_high_score)
+        {
+            clear_screen_to(ColorBlack);
+            draw_bitmap_named("gameover", 0,0);
+        
+            
+            draw_text("New high score!", ColorYellow, load_font("retro.ttf", 24), 310, 340);
+            
+            draw_text("Enter your name: ", ColorYellow, load_font("retro.ttf", 24), 250, 430);
+            if(!reading_text() && !key_down(VK_RETURN))
+            {
+                start_reading_text(ColorYellow, 25, load_font("retro.ttf", 24), 470, 430);
+              
+            }
+            text_read_as_ascii(name.str);
+            if( key_down(VK_RETURN) )
+            {
+                new_high_score = false;
+                update_high_scores(name, player_score, high_scores, position);
+            }
+
+            
+            process_events();
+            refresh_screen();
+        }
+        else
+        {
+            clear_screen_to(ColorBlack);
+            draw_bitmap_named("gameover", 0,0);
+            draw_text("Press Esc to return to the main menu.", ColorYellow, load_font("retro.ttf", 24), 175, 400);
+            process_events();
+            refresh_screen();
+        }
+     
+        if( ( key_down(VK_RALT) || key_down(VK_LALT) ) && key_down(VK_RETURN) )
+        //allow toggle of full screen with ALT + ENTER
+        {
+            toggle_full_screen();
+        }
+
+    }
+
+    while ( ! window_close_requested() && ! key_down(VK_ESCAPE) );
+
+}
+
+void new_game(game_data *main_game_data)
+{
+   setup_game(main_game_data);
+   hide_mouse(); 
+   main_game_data->player.alive = true;
+
+   do
+   //main game loop
+    {
+        if(main_game_data->player.alive)
+        {
+            handle_input(&main_game_data->player);
+            update_game(main_game_data);
+            draw_game(main_game_data);
+            refresh_screen_restrict_fps(60);
+        }
+        else
+        {
+            game_over(main_game_data->score, main_game_data->high_scores);
+        }
+
+    } while ( ! window_close_requested() && ! key_down(VK_ESCAPE) );
+
+   
+}
+
+
+void populate_score(FILE *file_ptr, high_score *a_score, int ypos)
+//poplulate a single score record in the array
+
+{   
+    fscanf(file_ptr, " %255[^\n]%*c", a_score->name.str);
+    fscanf(file_ptr, "%d", &a_score->score);
+    a_score->name_xpos = 260;
+    a_score->score_xpos = 500;
+    a_score->ypos = ypos;
+}
+
+void read_scores_from_file(high_score scores[])
+//reads in the list of high scores from the data file
+{
+
+    int i;
+    FILE *file_ptr;
+
+    int score_ypos = 120;
+
+    if ((file_ptr = fopen("high_scores.dat", "r")) == NULL)
+        printf("File could not be opened\n");
+    else 
+    {
+        for (i = 0; i < MAX_HIGH_SCORES; i++)
+        {
+            populate_score(file_ptr, &scores[i], score_ypos);
+            score_ypos += 40;
+        }
+    }
+
+fclose(file_ptr);
+}
+
+void draw_score(high_score score)
+{
+    char strscore[50];
+
+    draw_text(score.name.str, ColorYellow, load_font("retro.ttf", 24), score.name_xpos, score.ypos);
+    sprintf(strscore, "%d", score.score);
+    draw_text(strscore, ColorYellow, load_font("retro.ttf", 24), score.score_xpos, score.ypos);
+
+}
+
+bool menu_button_clicked(int x1, int x2, int y1, int y2)
+//returns true if the mouse button is clicked while the cursor is within the region range passed in.
+//I have made this function into a library for use in future programs!
+{
+    bool result = false;
+    
+    if( mouse_clicked(LEFT_BUTTON) )
+    {
+        if ( (mouse_x() >= x1) && (mouse_x() <= x2) )  
+        {
+            if( (mouse_y() >= y1) && (mouse_y() <= y2) )
+            {
+                result = true;
+            }
+        }
+    }
+    
+    return result;
+}
+
+void display_high_scores(high_score scores[])
+{
+//procedure to draw the table of high scores.
+
+    int i;
+
+    do
+    {
+        process_events();
+        clear_screen_to(ColorBlack);
+        draw_bitmap_named("background", 0,0);
+        show_mouse();
+
+        draw_text("HIGH SCORES", ColorYellow, load_font("retro.ttf", 60), 235, 10);
+
+        for(i = 0; i < MAX_HIGH_SCORES; i++)
+        {
+            draw_score(scores[i]);
+
+            draw_text("HIGH SCORES", ColorYellow, load_font("retro.ttf", 60), 235, 10);
+
+        }
+        
+        draw_text("Press Esc to return to the main menu.", ColorWhite, load_font("retro.ttf", 20), 220, 550); //this should be moved to calling procedure
+
+    refresh_screen();
+
+        if( ( key_down(VK_RALT) || key_down(VK_LALT) ) && key_down(VK_RETURN) )
+        //allow toggle of full screen with ALT + ENTER
+        {
+            toggle_full_screen();
+        }
+
+    } while ( ! window_close_requested() && ! key_down(VK_ESCAPE));       
+}
+
+
+int main()
+{
+    game_data main_game_data;
+    bool newgame_clicked, highscore_clicked, quit_clicked = false;
+
+    //open_audio();
+    open_graphics_window("Space Wars", 800, 600);
+    //toggle_full_screen();
+
+    load_default_colors();
+    load_resources();
+
+    read_scores_from_file(main_game_data.high_scores);
+        
+//main menu - loop displaying this screen until one of the menu items are selected
+   do
+   {
+        process_events();
+        clear_screen_to(ColorBlack);
+        draw_bitmap_named("menu", 0,0);
+        draw_text("Toggle full screen (recommended): ALT + ENTER", ColorGrey, load_font("retro.ttf", 20), 180, 550);
+        refresh_screen();
+        show_mouse();
+
+        newgame_clicked = menu_button_clicked(292, 488, 340, 370); //coordinates easily obtained by opening menu bmp in mspaint
+        highscore_clicked = menu_button_clicked(267, 538, 386, 415);
+        quit_clicked = menu_button_clicked(343, 438, 429, 460);
+
+        if(newgame_clicked)
+        {
+            new_game(&main_game_data);
+        }
+
+        if(highscore_clicked)
+        {
+            display_high_scores(main_game_data.high_scores);
+        }
+        
+        if( ( key_down(VK_RALT) || key_down(VK_LALT) ) && key_down(VK_RETURN) )
+        {
+            toggle_full_screen();
+        }
+    
+    }   while( !quit_clicked && !window_close_requested() );
+    
+    return 0;
+}
