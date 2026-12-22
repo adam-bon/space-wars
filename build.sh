@@ -13,6 +13,7 @@ emcc "$OUT/../build_spacewars.o" lib/swingame_web.c \
   -Ilib -std=c99 -O2 \
   -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536 \
   -sFORCE_FILESYSTEM=1 \
+  -sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE='$stringToUTF8,$UTF8ToString' \
   -sALLOW_MEMORY_GROWTH=1 -sTOTAL_STACK=1048576 -sMINIFY_HTML=0 \
   --pre-js web/sg_runtime.js \
   --shell-file web/shell.html \

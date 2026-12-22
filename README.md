@@ -36,3 +36,9 @@ With [Emscripten](https://emscripten.org/docs/getting_started/downloads.html) in
 ./build.sh                      # builds into docs/
 python3 -m http.server -d docs  # then open http://localhost:8000
 ```
+
+Or with Docker, using the Emscripten version it was tested with:
+
+```sh
+docker run --rm -v "$PWD":/src -w /src emscripten/emsdk:7.0.5 bash build.sh
+```
