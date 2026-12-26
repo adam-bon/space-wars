@@ -166,6 +166,10 @@
       if (TEST) tuneBomb();
       if (TEST && /[?&]boss\b/.test(location.search)) Module._set_boss_time(5);
       if (TEST && /[?&]worm\b/.test(location.search)) Module._skip_to_worm();
+      // The later fights start 5 seconds in, with the sort of gear a player has by then.
+      if (TEST && /[?&]eye2\b/.test(location.search)) Module._start_from(355, 2, 5, 5, 5, 40);
+      if (TEST && /[?&]worm2\b/.test(location.search)) Module._start_from(475, 3, 7, 7, 8, 50);
+      if (TEST && /[?&]both\b/.test(location.search)) Module._start_from(595, 4, 7, 10, 14, 60);
     },
     canvas: document.getElementById('canvas'),
     print: function (t) { console.log(t); },

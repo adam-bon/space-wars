@@ -25,3 +25,17 @@ EMSCRIPTEN_KEEPALIVE void skip_to_worm(void)
     skip_first_boss = 1;
     worm_time = 4;
 }
+
+/* Starts the game part of the way through, with some gear. powers is 1 for rapid
+   fire, 2 for auto-shield and 4 for the bomb factory, added together. */
+extern int start_seconds, start_fight, start_powers, start_shields, start_bombs, start_ammo;
+
+EMSCRIPTEN_KEEPALIVE void start_from(int seconds, int fight, int powers, int shields, int bombs, int ammo)
+{
+    start_seconds = seconds;
+    start_fight = fight;
+    start_powers = powers;
+    start_shields = shields;
+    start_bombs = bombs;
+    start_ammo = ammo;
+}

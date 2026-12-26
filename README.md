@@ -4,7 +4,7 @@ A top-down space shooter I wrote in C for a uni assignment at Swinburne (COS6000
 
 **Play it:** https://adam-bon.github.io/space-wars/
 
-Move with the mouse, click or press <kbd>Space</kbd> to fire, <kbd>Alt</kbd>+<kbd>Enter</kbd> for full screen, <kbd>Esc</kbd> to go back to the menu. Shooters fly in from the sides and fire at you, chargers dive down the screen, and stalkers home in on you. Pick up ammo and shields as they drift past. Grab a blinking bomb and you can set it off with a right click, <kbd>Ctrl</kbd> or <kbd>Cmd</kbd> (or the button on a touch screen), which fires a ring of shots in every direction. The wave goes up at 25 seconds, 1 minute and 2 minutes, and so do the points you earn for staying alive. There are bosses at 2 and 4 minutes, and beating each one gets you a power-up for the rest of the game.
+Move with the mouse, click or press <kbd>Space</kbd> to fire, <kbd>Alt</kbd>+<kbd>Enter</kbd> for full screen, <kbd>Esc</kbd> to go back to the menu. Shooters fly in from the sides and fire at you, chargers dive down the screen, and stalkers home in on you. Pick up ammo and shields as they drift past. Grab a blinking bomb and you can set it off with a right click, <kbd>Ctrl</kbd> or <kbd>Cmd</kbd> (or the button on a touch screen), which fires a ring of shots in every direction. The wave goes up at 25 seconds, 1 minute and 2 minutes, and so do the points you earn for staying alive. From 5 minutes there's a new wave every minute, with more and faster aliens, until you die. There's a boss fight every 2 minutes: the eye, the worm, both again but tougher, and then the two of them together. The first three each get you a power-up for the rest of the game.
 
 ## Running it in a browser
 
@@ -26,7 +26,7 @@ The first visit saves the whole game (about 5 MB) on your device, and after that
 
 ## Test site
 
-New features get tried out at https://adam-bon.github.io/space-wars/test/ before they go into the live game. Add `?boss` or `?worm` to the address to go straight to the first or second boss. It has sliders for tuning, keeps its own high scores and isn't saved for offline play.
+New features get tried out at https://adam-bon.github.io/space-wars/test/ before they go into the live game. Add `?boss`, `?worm`, `?eye2`, `?worm2` or `?both` to the address to go straight to one of the boss fights. It has sliders for tuning, keeps its own high scores and isn't saved for offline play.
 
 `./build.sh test` builds it into `docs/test/`. GitHub Pages only serves `main`, so a feature branch's test build gets committed to `main` too, without the rest of the branch.
 
