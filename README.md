@@ -33,7 +33,7 @@ The first visit saves the whole game (about 5 MB) on your device, and after that
 **Co-op**, on the main menu, makes a link. Send it to someone, and when they've opened it you can start. Each of you plays on your own computer with your own bullets, bombs and shields, and you share one score, which goes on a separate high scores table (click the high scores to switch between them).
 
 - You can shoot each other and fly into each other. A crash costs you a shield each, and whoever hasn't got one dies.
-- When one of you dies, their wreck drifts around, bouncing off the edges. Until they're back, some of the pickups are revives. Collect one and touch the wreck, and they're back in, with their power-ups but nothing else. If you're both down, it's over.
+- When one of you dies, their wreck drifts around, bouncing off the edges. Until they're back, their share of the pickups stops and some of the rest are revives, so it doesn't get any easier on your own. Collect one and touch the wreck, and they're back in, with their power-ups but nothing else. If you're both down, it's over.
 - There are more aliens and tougher bosses, and pickups for both of you. You each choose your own power-ups.
 - If someone looks at another tab or the connection stalls, the game waits. If someone drops out, they can get back in with the same link.
 

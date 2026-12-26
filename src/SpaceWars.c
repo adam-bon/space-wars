@@ -3358,8 +3358,9 @@ void place_boss_fight_item(item_data *item)
     item->dy = 0;
 }
 
-void update_items(item_data *item, const game_data *game)
+void update_items(item_data *item, const game_data *game, const player_data *owner)
 //If i decide to add more than 2 powerups, use case statement instead of if.
+//owner is the player whose share it is. Anyone can take it, but while they're dead all they get is revives, so that whoever's left doesn't have twice as many pickups to themselves.
 {
     bool boss_fight = boss_is_attacking(&game->boss) || boss_is_attacking(&game->partner);
     int seconds = item->spawn_time;
@@ -3373,6 +3374,11 @@ void update_items(item_data *item, const game_data *game)
         if (timer_ticks(item->item_timer)/1000 > seconds)
         {
             item->kind = choose_item_kind(game, boss_fight);
+            if (!owner->alive && item->kind != revive)
+            {
+                reset_item(item);
+                return;
+            }
             item->active = true;
             item->bmp = item_bitmap(item->kind);
             reset_timer(item->item_timer);
@@ -4149,7 +4155,7 @@ void update_game(game_data *game)
         //nothing new drops while a player is choosing, for the same reason
         if (game->boss.state != boss_reward || game->items[n].active)
         {
-            update_items(&game->items[n], game);
+            update_items(&game->items[n], game, &game->players[n]);
         }
         for (i = 0; i < game->player_count; i++)
         {
