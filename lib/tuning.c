@@ -4,14 +4,13 @@
  */
 #include <emscripten.h>
 
-extern int bomb_chance, bomb_shots, bomb_angle, max_bombs;   /* in src/SpaceWars.c */
+extern int bomb_chance, bomb_shots, max_bombs;   /* in src/SpaceWars.c */
 extern int boss_time;
 
-EMSCRIPTEN_KEEPALIVE void tune_bomb(int chance, int shots, int angle, int carry)
+EMSCRIPTEN_KEEPALIVE void tune_bomb(int chance, int shots, int carry)
 {
     bomb_chance = chance;
     bomb_shots = shots;
-    bomb_angle = angle;
     max_bombs = carry;
 }
 

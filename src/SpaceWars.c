@@ -32,14 +32,13 @@
 #define MAX_ALIENS 20 //<-MUST be divisible by 4!
 #define MAX_ITEMS 2
 #define MAX_ALIEN_BULLET_SPEED 3
-#define MAX_BOMB_SHOTS 45 //enough for three of the biggest bombs in the air at once
+#define MAX_BOMB_SHOTS 120 //enough for three of the biggest bombs in the air at once
 #define BLAST_FRAMES 12 //how long the bomb's flash stays on screen
 #define DEGREES_TO_RADIANS 0.0174532925
 
 //How strong the bomb is. These are variables so that the test site can change them during a game (see lib/tuning.c).
 int bomb_chance = 20; //out of every 100 pickups, how many are bombs
-int bomb_shots = 5;   //how many shots the bomb fires. Each one can kill one alien, so 5 is worth the same as an ammo pickup
-int bomb_angle = 60;  //how wide the cone of shots is, in degrees
+int bomb_shots = 24;  //how many shots the bomb fires, spread evenly around a circle. Each one can kill one alien
 int max_bombs = 1;    //how many bombs the player can carry
 
 #define BOSS_HEALTH 30
@@ -85,7 +84,7 @@ typedef struct bullet {
 
 typedef struct bomb_data {
 //
-// When the player sets off a bomb, it sprays a cone of shots up the screen
+// When the player sets off a bomb, it fires a ring of shots in every direction
 //
     bullet shots[MAX_BOMB_SHOTS];
     int blast_x, blast_y;   //where it went off
@@ -567,12 +566,12 @@ void fire_player_bullet(bullet b[], player_data *player)
 }
 
 void fire_bomb(bomb_data *bomb, player_data *player)
-//sets off a bomb at the nose of the ship: a cone of shots up the screen, spread evenly from one edge of the cone to the other
+//sets off a bomb in the middle of the ship: a ring of shots, spread evenly in every direction
 {
     int i;
     int fired = 0;
     int x = player->x + bitmap_width(player->bmp)/2;
-    int y = player->y;
+    int y = player->y + bitmap_height(player->bmp)/2;
     double angle;
 
     if (player->bombs > 0)
@@ -583,11 +582,7 @@ void fire_bomb(bomb_data *bomb, player_data *player)
         {
             if (!bomb->shots[i].active)
             {
-                angle = 0; //straight up
-                if (bomb_shots > 1)
-                {
-                    angle = (-bomb_angle / 2.0 + (double) bomb_angle * fired / (bomb_shots - 1)) * DEGREES_TO_RADIANS;
-                }
+                angle = 360.0 * fired / bomb_shots * DEGREES_TO_RADIANS; //the first one goes straight up
 
                 bomb->shots[i].active = true;
                 bomb->shots[i].x = x - bitmap_width(bomb->shots[i].bmp)/2;
@@ -972,6 +967,12 @@ void update_bomb(bomb_data *bomb)
     for (i = 0; i < MAX_BOMB_SHOTS; i++)
     {
         update_bullet(&bomb->shots[i], true);
+
+        //update_bullet only looks for shots leaving the top of the screen, but these leave on every side
+        if (offscreen(bomb->shots[i].bmp, bomb->shots[i].x, bomb->shots[i].y))
+        {
+            bomb->shots[i].active = false;
+        }
     }
 }
 
