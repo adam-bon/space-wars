@@ -205,7 +205,7 @@ Coop.join = function (code) {
   Coop.panel('CO-OP', Coop.tries ? 'Lost the connection. Trying again\u2026' : 'Finding your mate\u2026', [['Back to menu', Coop.leave]]);
   if (Coop.peer) Coop.peer.destroy();
   clearTimeout(Coop.giveUp);
-  Coop.giveUp = setTimeout(function () { if (!Coop.connected) Coop.retry('Couldn\u2019t get through to your mate\u2019s computer.'); }, Coop.tries ? 8000 : 15000);
+  Coop.giveUp = setTimeout(function () { if (!Coop.connected) Coop.retry('Couldn\u2019t get through to your mate\u2019s computer. Some work, school and mobile networks block this, so if it keeps happening, try home wifi.'); }, Coop.tries ? 8000 : 15000);
   Coop.loadPeerJS().then(function () {
     var peer = Coop.peer = new Peer(window.COOP_SERVER || {});
     peer.on('open', function () {
