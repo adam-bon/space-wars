@@ -7,6 +7,12 @@
   "bomb.png",
   "bomb_lit.png",
   "bombshot.png",
+  "boss@2x.png",
+  "boss_eye@2x.png",
+  "boss_eye_angry@2x.png",
+  "boss_eye_hit@2x.png",
+  "boss_pupil@2x.png",
+  "boss_shot@2x.png",
   "charger.png",
   "gameover@2x.png",
   "menu@2x.png",
@@ -21,6 +27,7 @@
   "retro.ttf"
  ],
  "sounds": [
+  "alarm.wav",
   "bullet.wav",
   "explosion.wav",
   "game_over.wav",
