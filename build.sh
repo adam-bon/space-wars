@@ -2,14 +2,15 @@
 # Builds the web version of Space Wars into docs/ (served by GitHub Pages).
 #   ./build.sh        the live game, in docs/
 #   ./build.sh test   the test site, in docs/test/
+#   ./build.sh 2.0    version 2.0, in docs/2.0/
 # Needs Emscripten (emcc) on the PATH.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 OUT=docs
 EXTRA=
-if [ "${1:-}" = test ]; then
-  OUT=docs/test
+if [ "${1:-}" = test ] || [ "${1:-}" = 2.0 ]; then
+  OUT="docs/$1"
   EXTRA=-sSINGLE_FILE=1   # all in index.html, so a refresh always gets the latest
 fi
 mkdir -p "$OUT/Resources"

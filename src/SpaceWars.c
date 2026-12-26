@@ -43,6 +43,17 @@
 #define WAVE_SPEED_UP 0.03     //how much faster the aliens get with each wave from wave 5
 #define WAVE_RESPAWN_UP 0.05   //and how much sooner they come back
 #define LONGEST_RESPAWN 15
+
+//The enemies turn up one kind at a time, this many seconds into the game. Chargers are there from the start
+#define SHOOTER_TIME 25
+#define STALKER_TIME 60
+#define THIEF_TIME 120        //after the first boss
+#define SPLITTER_TIME 180
+#define THIEF_SPEED 4
+#define THIEF_WAIT 700        //milliseconds it gives the player to get to a pickup before it goes for it
+#define THIEF_GAP 900         //frames between one thief going and the next one coming
+#define MAX_SPLINTERS 45
+#define SPLINTER_ANGLES 24    //how many pictures make a full turn
 #define FIGHT_GAP 120         //after the first two, there's another boss fight every 2 minutes
 #define FIRST_DOUBLE_FIGHT 4  //counting from 0. From this one on, both bosses come at once
 
@@ -92,7 +103,7 @@ int skip_first_boss = 0;          //for the test site: go straight to the first 
 #define BOMB_FACTORY_FRAMES 1500  //25 seconds
 
 
-typedef enum alien_kind {shooter, charger, stalker} alien_kind; //type of alien
+typedef enum alien_kind {shooter, charger, stalker, thief, splitter} alien_kind; //type of alien. The thief steals pickups, and the splitter breaks into three when it's shot
 
 typedef enum item_kind {ammo, shield, bomb} item_kind; //the pickups/powerups
 
@@ -143,9 +154,22 @@ typedef struct alien_data {
     int bullet_cooldown;    //the delay between shots
     int spawn_time;         //the delay before they spawn
     timer alien_timer;     //used to trigger spawns and bullets           
+    bool seen;              //has it turned up yet?
+    int frames;             //how long it has been on the screen for (only thieves and splitters use this)
+    bool carrying;          //has this thief stolen something?
+    enum item_kind loot;    //and what was it?
 
 } alien_data;
 
+
+typedef struct splinter {
+//
+// One of the three little ships that a splitter breaks into
+//
+    bool active;
+    float x, y;     //the middle of it
+    float dx, dy;
+} splinter;
 
 typedef enum power_kind {no_power, rapid_fire, auto_shield, bomb_factory} power_kind; //beating a boss gets the player one of these. They keep them until they die
 
@@ -274,6 +298,9 @@ typedef struct game_data {
     int wave;                         
     player_data player;                 // There is one player
     alien_data aliens[MAX_ALIENS];      // There is an array of aliens
+    bool introduced[splitter + 1];      // Which kinds the player has met
+    int thief_frames;                   // How many frames until another thief can come
+    splinter splinters[MAX_SPLINTERS];  // What's left of the splitters
     item_data items;                    // Items spawn with aid the player
     bomb_data bomb;                     // The shots and flash from the last bomb to go off
     boss_data boss;                     // There is one boss at a time...
@@ -304,6 +331,9 @@ void load_resources()
     load_bitmap_named("shooter", "shooter.png");
     load_bitmap_named("charger", "charger.png");
     load_bitmap_named("stalker", "stalker.png");
+    load_bitmap_named("thief", "thief@2x.png");
+    load_bitmap_named("splitter", "splitter@2x.png");
+    load_bitmap_named("splinter", "splinter@2x.png");
 
     load_bitmap_named("ammo", "ammo.png");
     load_bitmap_named("small_shield", "small_shield.png");
@@ -341,6 +371,7 @@ void load_resources()
     load_sound_effect_named("game_over", "game_over.wav");
     load_sound_effect_named("alarm", "alarm.wav");
     load_sound_effect_named("clink", "clink.wav");
+    load_sound_effect_named("steal", "steal.wav");
 }
 
 
@@ -376,6 +407,10 @@ bitmap alien_bitmap(alien_kind kind)
                     break;
         case stalker: result = bitmap_named("stalker");
                     break;
+        case thief: result = bitmap_named("thief");
+                    break;
+        case splitter: result = bitmap_named("splitter");
+                    break;
 
         default: result = 0;
     }
@@ -406,15 +441,6 @@ bullet setup_bullet(bool is_players)
     return result;
 }      
 
-alien_kind random_alien_kind()
-//assign a random alien kind
-{
-   alien_kind result;
-   result = (alien_kind) rnd_upto(3);
-
-    return result;
-}
-
 alien_data random_alien()
 //
 // Generate a random alien
@@ -426,8 +452,11 @@ alien_data random_alien()
 
     result.alive = false;
     result.leaving = false;
+    result.seen = false;
+    result.frames = 0;
+    result.carrying = false;
 
-    result.kind = (alien_kind) random_alien_kind();
+    result.kind = charger; //until it turns up. See choose_alien_kind()
     result.bmp = alien_bitmap(result.kind);
 
     result.alien_timer = create_timer();
@@ -446,6 +475,19 @@ alien_data random_alien()
 }
 
 
+int kind_time(alien_kind kind)
+//how many seconds into the game each kind of alien turns up
+{
+    switch (kind)
+    {
+        case shooter: return SHOOTER_TIME;
+        case stalker: return STALKER_TIME;
+        case thief: return THIEF_TIME;
+        case splitter: return SPLITTER_TIME;
+        default: return 0;
+    }
+}
+
 void setup_aliens(alien_data aliens[], int head_start)
 //
 // Initialise all of the aliens in the game
@@ -456,7 +498,7 @@ void setup_aliens(alien_data aliens[], int head_start)
     for (i = 0; i < FIRST_ALIENS/4; i++)
     {
         aliens[i] = random_alien();
-        aliens[i].spawn_time = rnd_upto(20) + 5; //first wave - random spawn time between 5 and 24 seconds
+        aliens[i].spawn_time = i * 2 + rnd_upto(4) + 2; //first wave - between 2 and 13 seconds, because it's only chargers and they don't stay long
     }
 
     for (i = i; i < FIRST_ALIENS/4*2; i++)
@@ -683,6 +725,8 @@ void setup_game(game_data *game)
 // Initialise the game data
 //
 {
+    int i;
+
     game->score = 0;
     game->wave = 1;
     game->game_time = create_timer();
@@ -692,6 +736,15 @@ void setup_game(game_data *game)
     game->head_start = start_seconds;
     game->fight = start_fight;
     setup_aliens(game->aliens, game->head_start);
+    for (i = shooter; i <= splitter; i++)
+    {
+        game->introduced[i] = game->head_start > kind_time(i) + 5;
+    }
+    game->thief_frames = 0;
+    for (i = 0; i < MAX_SPLINTERS; i++)
+    {
+        game->splinters[i].active = false;
+    }
     random_item(&game->items);
     setup_bomb(&game->bomb);
     setup_boss(&game->boss);
@@ -1346,6 +1399,37 @@ void draw_boss(const boss_data *boss, const player_data *player, int bar_y)
     }
 }
 
+bitmap splinter_bitmap(const splinter *piece)
+//it points the way it's going. Each angle is only made once
+{
+    static bitmap turned[SPLINTER_ANGLES];
+    float degrees = atan2(piece->dy, piece->dx) / DEGREES_TO_RADIANS - 90; //the picture points down
+    int angle = (int) round(degrees * SPLINTER_ANGLES / 360) % SPLINTER_ANGLES;
+
+    if (angle < 0)
+    {
+        angle += SPLINTER_ANGLES;
+    }
+    if (!turned[angle])
+    {
+        turned[angle] = rotate_scale_bitmap(bitmap_named("splinter"), angle * 360.0 / SPLINTER_ANGLES, 1);
+    }
+    return turned[angle];
+}
+
+void draw_splinters(const splinter splinters[])
+{
+    int i;
+
+    for (i = 0; i < MAX_SPLINTERS; i++)
+    {
+        if (splinters[i].active)
+        {
+            draw_centred(splinter_bitmap(&splinters[i]), splinters[i].x, splinters[i].y);
+        }
+    }
+}
+
 void draw_aliens(alien_data alien)
 //render aliens that have spawned
 {
@@ -1354,6 +1438,10 @@ void draw_aliens(alien_data alien)
 	if (alien.alive)
     {
     	draw_bitmap(alien.bmp, alien.x, alien.y);
+        if (alien.kind == thief && alien.carrying) //held between its pincers
+        {
+            draw_centred(item_bitmap(alien.loot), alien.x + bitmap_width(alien.bmp)/2, alien.y + bitmap_height(alien.bmp) - 8);
+        }
     }
 
     for (i = 0; i < MAX_BULLETS; i++)
@@ -1397,6 +1485,8 @@ void draw_game(const game_data *game)
     {    
             draw_aliens(game->aliens[i]);
     }
+
+    draw_splinters(game->splinters);
 
     draw_boss(&game->partner, &game->player, 28);
     draw_boss(&game->boss, &game->player, 8);
@@ -1515,8 +1605,6 @@ void update_bomb(bomb_data *bomb)
 void update_shooter(alien_data *shooter, int wave)
 //update the shooter alien kind.
 {
-    int i;
-
     if(!shooter->alive)
     {
         if(ready_to_spawn(shooter, wave))
@@ -1550,12 +1638,6 @@ void update_shooter(alien_data *shooter, int wave)
 
        }
 
-    }
-
-    //its bullets keep flying even after the shooter has been killed
-    for( i = 0; i < MAX_BULLETS; i++)
-    {
-        update_bullet(&shooter->alien_bullet[i], false);
     }
 
 }
@@ -1628,6 +1710,193 @@ void update_stalker(alien_data *stalker, const player_data *player, int wave)
         }
     }
 
+}
+
+void update_thief(alien_data *alien, item_data *item, int wave)
+//it prowls along the top of the screen until there's a pickup, then races the player to it and carries it off.
+//Whatever it gets is gone for good, even if it's shot on the way out.
+{
+    float across, down, distance;
+    float speed = THIEF_SPEED * alien_speed(wave);
+
+    if (!alien->alive)
+    {
+        if (ready_to_spawn(alien, wave))
+        {
+            alien->alive = true;
+            alien->carrying = false;
+            alien->frames = 0;
+            alien->x = rnd_upto(screen_width() - bitmap_width(alien->bmp));
+            alien->y = -bitmap_height(alien->bmp);
+            alien->dx = rnd_upto(2) == 0 ? 3 : -3;
+            reset_timer(alien->alien_timer);
+        }
+        return;
+    }
+
+    alien->frames ++;
+
+    if (alien->carrying)
+    {
+        alien->y -= round(speed * 1.25);
+        if (offscreen(alien->bmp, alien->x, alien->y))
+        {
+            kill_alien(alien);
+        }
+    }
+    else if (item->active && timer_ticks(item->item_timer) > THIEF_WAIT)
+    {
+        //its pincers are at the bottom of the picture
+        across = item->x + bitmap_width(item->bmp)/2 - (alien->x + bitmap_width(alien->bmp)/2);
+        down = item->y + bitmap_height(item->bmp)/2 - (alien->y + bitmap_height(alien->bmp) - 16);
+        distance = hypot(across, down);
+        if (distance < 16)
+        {
+            alien->carrying = true;
+            alien->loot = item->kind;
+            random_item(item);
+            play_sound_effect_named("steal");
+        }
+        else
+        {
+            alien->x += round(across / distance * speed);
+            alien->y += round(down / distance * speed);
+        }
+    }
+    else
+    {
+        alien->x += alien->dx;
+        change_direction(alien->bmp, &alien->x, &alien->dx);
+        down = 50 + sin(alien->frames * 0.05) * 30 - alien->y;
+        alien->y += round(down > 3 ? 3 : down < -3 ? -3 : down);
+    }
+}
+
+void update_splitter(alien_data *alien, const player_data *player, int wave)
+//it drifts down the screen, swaying, and leans towards the player
+{
+    int lean;
+
+    if (!alien->alive)
+    {
+        if (ready_to_spawn(alien, wave))
+        {
+            alien->alive = true;
+            alien->frames = 0;
+            alien->x = rnd_upto(screen_width() - bitmap_width(alien->bmp));
+            alien->y = -bitmap_height(alien->bmp);
+            alien->dy = round(2 * alien_speed(wave));
+            reset_timer(alien->alien_timer);
+        }
+        return;
+    }
+
+    alien->frames ++;
+    lean = alien->x + bitmap_width(alien->bmp)/2 < player->x + bitmap_width(player->bmp)/2 ? 1 : -1;
+    alien->x += lean + round(sin(alien->frames * 0.06) * 2.5);
+    alien->y += alien->dy;
+    if (offscreen(alien->bmp, alien->x, alien->y))
+    {
+        kill_alien(alien);
+    }
+}
+
+void split(const alien_data *alien, splinter splinters[])
+//a splitter has been shot. Its three ships fly apart, then dive
+{
+    int i;
+    int piece = 0;
+    float degrees;
+
+    for (i = 0; i < MAX_SPLINTERS && piece < 3; i++)
+    {
+        if (!splinters[i].active)
+        {
+            degrees = 90 + piece * 120; //the way each of them was already pointing
+            splinters[i].active = true;
+            splinters[i].dx = cos(degrees * DEGREES_TO_RADIANS) * 4;
+            splinters[i].dy = sin(degrees * DEGREES_TO_RADIANS) * 4;
+            splinters[i].x = alien->x + bitmap_width(alien->bmp)/2 + splinters[i].dx * 6;
+            splinters[i].y = alien->y + bitmap_height(alien->bmp)/2 + splinters[i].dy * 6;
+            piece ++;
+        }
+    }
+}
+
+void update_splinters(splinter splinters[], int wave)
+{
+    int i;
+
+    for (i = 0; i < MAX_SPLINTERS; i++)
+    {
+        if (splinters[i].active)
+        {
+            splinters[i].x += splinters[i].dx;
+            splinters[i].y += splinters[i].dy;
+            if (splinters[i].dy < 6 * alien_speed(wave))
+            {
+                splinters[i].dy += 0.14;
+            }
+            if ((splinters[i].x < 20 && splinters[i].dx < 0) || (splinters[i].x > screen_width() - 20 && splinters[i].dx > 0))
+            {
+                splinters[i].dx = -splinters[i].dx;
+            }
+            if (splinters[i].y > screen_height() + 30)
+            {
+                splinters[i].active = false;
+            }
+        }
+    }
+}
+
+int most_of_kind(alien_kind kind, int in_play, bool all_introduced)
+//how many of a kind can be on the screen at once. Shooters and stalkers stay until they're shot, so without a limit they'd
+//slowly take over from the ones that leave by themselves. Once every kind has turned up, there are fewer of each.
+{
+    switch (kind)
+    {
+        case shooter: return ceil(in_play / (all_introduced ? 8.0 : 3.0));
+        case stalker: return ceil(in_play / (all_introduced ? 6.0 : 3.0));
+        case splitter: return ceil(in_play / 14.0);
+        default: return in_play;
+    }
+}
+
+alien_kind choose_alien_kind(game_data *game)
+//what should turn up next? The first time a kind can, it does. After that it's a mix of everything the player has met.
+{
+    int i;
+    int in_play = 1;
+    int alive[splitter + 1] = {0};
+    int seconds = game_seconds(game);
+    alien_kind kind;
+
+    for (kind = shooter; kind <= splitter; kind++)
+    {
+        if (!game->introduced[kind] && seconds >= kind_time(kind) && !(kind == thief && game->fight == 0))
+        {
+            game->introduced[kind] = true;
+            return kind;
+        }
+    }
+
+    if (game->introduced[thief] && game->thief_frames == 0)
+    {
+        return thief;
+    }
+
+    for (i = 0; i < MAX_ALIENS; i++)
+    {
+        if (game->aliens[i].seen) in_play ++;
+        if (game->aliens[i].alive) alive[game->aliens[i].kind] ++;
+    }
+
+    kind = (alien_kind) rnd_upto(splitter + 1);
+    if (kind == thief || !game->introduced[kind] || alive[kind] >= most_of_kind(kind, in_play, game->introduced[splitter]))
+    {
+        return charger;
+    }
+    return kind;
 }
 
 void update_leaving_alien(alien_data *alien)
@@ -2132,25 +2401,46 @@ void update_boss(boss_data *boss, const player_data *player)
     }
 }
 
-void update_aliens(alien_data *alien, player_data *player, int wave)
+void update_aliens(alien_data *alien, game_data *game)
 //depending on what kind of alien is passed in, call the relevant procedure for that alien to update it.
 {
+    int i;
+
+    if (!alien->alive && ready_to_spawn(alien, game->wave)) //it's about to turn up, and it could be anything
+    {
+        alien->kind = choose_alien_kind(game);
+        alien->bmp = alien_bitmap(alien->kind);
+        alien->seen = true;
+    }
+
     switch (alien->kind)
     {
         case shooter:
-            update_shooter(alien, wave);
+            update_shooter(alien, game->wave);
         break;
         case charger: 
-            update_charger(alien, wave);
+            update_charger(alien, game->wave);
         break;
         case stalker:
-            update_stalker(alien, player, wave);
+            update_stalker(alien, &game->player, game->wave);
         break;
-        default: update_shooter(alien, wave);
-    
+        case thief:
+            update_thief(alien, &game->items, game->wave);
+            if (alien->alive)
+            {
+                game->thief_frames = THIEF_GAP;
+            }
+        break;
+        case splitter:
+            update_splitter(alien, &game->player, game->wave);
+        break;
     }
 
-
+    //a shooter's bullets keep flying after it has been killed, even if something else has turned up in its place
+    for (i = 0; i < MAX_BULLETS; i++)
+    {
+        update_bullet(&alien->alien_bullet[i], false);
+    }
 }
 
 void spawn_boss_fight_item(item_data *item)
@@ -2265,7 +2555,7 @@ bool bullet_hit_player(const player_data *player,  const bullet *alien_bullet)
 }
 
 
-void check_alien_collision(alien_data *alien, player_data *player, int *score, timer time)
+void check_alien_collision(alien_data *alien, player_data *player, splinter splinters[], int *score, timer time)
 //
 // Check collisions between an alien, the player and bullets
 //
@@ -2294,14 +2584,14 @@ void check_alien_collision(alien_data *alien, player_data *player, int *score, t
         if(bullet_hit_alien(alien, &player->player_bullet[i]) && alien->alive)
         {
         	play_sound_effect_named("explosion");
+            if (alien->kind == splitter) split(alien, splinters);
             kill_alien(alien);
         	*score += 50;
         	player->player_bullet[i].active = false;
 
         }
         
-        //only shooters fire, so only their bullets can hit the player
-        if(alien->kind == shooter)
+        //only shooters fire, but the bullets can outlive the one that fired them
         {
             if(bullet_hit_player(player, &alien->alien_bullet[i]))
              //only kill the player if the shield isn't active, otherwise just deactivate the shield.
@@ -2325,7 +2615,7 @@ void check_alien_collision(alien_data *alien, player_data *player, int *score, t
     }
 }
 
-void check_bomb_collision(alien_data *alien, bomb_data *bomb, int *score)
+void check_bomb_collision(alien_data *alien, bomb_data *bomb, splinter splinters[], int *score)
 //
 // Check collisions between an alien and the bomb's shots. Each shot is used up by the alien it hits.
 //
@@ -2337,6 +2627,7 @@ void check_bomb_collision(alien_data *alien, bomb_data *bomb, int *score)
         if (alien->alive && bullet_hit_alien(alien, &bomb->shots[i]))
         {
             play_sound_effect_named("explosion");
+            if (alien->kind == splitter) split(alien, splinters);
             kill_alien(alien);
             *score += 50;
             bomb->shots[i].active = false;
@@ -2355,6 +2646,50 @@ void hurt_player(player_data *player)
     else
     {
         kill_player(player);
+    }
+}
+
+bool shoot_splinter(splinter *piece, bitmap bmp, bullet shots[], int count)
+//has one of these shots hit it? If so, that's the end of both of them
+{
+    int i;
+
+    for (i = 0; i < count; i++)
+    {
+        if (shots[i].active && bitmap_collision(bmp, piece->x - bitmap_width(bmp)/2, piece->y - bitmap_height(bmp)/2, shots[i].bmp, shots[i].x, shots[i].y))
+        {
+            shots[i].active = false;
+            piece->active = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+void check_splinter_collisions(splinter splinters[], player_data *player, bomb_data *bomb, int *score)
+//
+// Check collisions between what's left of the splitters, the player and the player's shots
+//
+{
+    int i;
+    bitmap bmp;
+
+    for (i = 0; i < MAX_SPLINTERS; i++)
+    {
+        if (splinters[i].active)
+        {
+            bmp = splinter_bitmap(&splinters[i]);
+            if (shoot_splinter(&splinters[i], bmp, player->player_bullet, MAX_BULLETS) || shoot_splinter(&splinters[i], bmp, bomb->shots, MAX_BOMB_SHOTS))
+            {
+                play_sound_effect_named("explosion");
+                *score += 25;
+            }
+            else if (player->alive && bitmap_collision(bmp, splinters[i].x - bitmap_width(bmp)/2, splinters[i].y - bitmap_height(bmp)/2, player->bmp, player->x, player->y))
+            {
+                splinters[i].active = false;
+                hurt_player(player);
+            }
+        }
     }
 }
 
@@ -2590,18 +2925,25 @@ void update_game(game_data *game)
 
     for (i = 0; i < MAX_ALIENS; i++)
     {
-        check_alien_collision(&game->aliens[i], &game->player, &game->score, game->game_time);
-        check_bomb_collision(&game->aliens[i], &game->bomb, &game->score);
+        check_alien_collision(&game->aliens[i], &game->player, game->splinters, &game->score, game->game_time);
+        check_bomb_collision(&game->aliens[i], &game->bomb, game->splinters, &game->score);
         if (game->aliens[i].leaving)
         {
             update_leaving_alien(&game->aliens[i]);
         }
         else
         {
-            update_aliens(&game->aliens[i], &game->player, game->wave);
+            update_aliens(&game->aliens[i], game);
         }
        
     }
+
+    if (game->thief_frames > 0 && !boss_is_here(&game->boss))
+    {
+        game->thief_frames --;
+    }
+    update_splinters(game->splinters, game->wave);
+    check_splinter_collisions(game->splinters, &game->player, &game->bomb, &game->score);
 
     if (skip_first_boss && game->fight == 0 && seconds >= 1)
     {
@@ -2952,6 +3294,7 @@ int main()
         process_events();
         clear_screen_to(ColorBlack);
         draw_backdrop("menu");
+        draw_text_centred("2.0", ColorRed, 72, screen_width()/2 - 10, 214); //the title in the picture is a touch left of centre
         draw_text("Toggle full screen (recommended): ALT + ENTER", ColorGrey, load_font("retro.ttf", 20), left_edge() + 180, 550);
         refresh_screen();
         show_mouse();

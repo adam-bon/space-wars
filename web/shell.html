@@ -113,7 +113,10 @@
   // keeps its own high scores, and it isn't saved for offline play, so changes
   // show up straight away.
   var TEST = /\/test\/(index\.html)?$/.test(location.pathname);
-  var STORE_KEY = TEST ? 'spacewars.test.high_scores' : 'spacewars.high_scores.v2';
+  // Version 2.0, at /space-wars/2.0/, is the same: its own high scores, and not
+  // saved for offline play while it's still changing.
+  var V2 = /\/2\.0\/(index\.html)?$/.test(location.pathname);
+  var STORE_KEY = TEST ? 'spacewars.test.high_scores' : V2 ? 'spacewars.2.0.high_scores' : 'spacewars.high_scores.v2';
   var overlay = document.getElementById('overlay');
   var msg = document.getElementById('msg');
   var bar = document.getElementById('bar');
@@ -134,7 +137,7 @@
   // everything has loaded, so the two don't compete for the connection.
   function saveForOffline() {
     var sw = navigator.serviceWorker;
-    if (!sw || TEST) return;
+    if (!sw || TEST || V2) return;
     sw.register('sw.js').catch(function (e) { console.warn('Offline play is not available: ' + e.message); });
     sw.ready.then(function () { document.getElementById('offline').hidden = false; });
   }
@@ -148,6 +151,13 @@
       return +s.value;
     });
     if (gameReady) Module._tune_bomb(values[0], values[1]);
+  }
+  if (V2) {
+    document.title = 'Space Wars 2.0';
+    document.querySelector('h1').textContent = overlay.querySelector('.title').textContent = 'SPACE WARS 2.0';
+    document.querySelector('header .meta').textContent = '2026';
+    document.querySelector('link[rel=manifest]').remove();
+    document.querySelector('.about p').innerHTML = 'The sequel to <a href="../">a uni assignment from 2017</a>, written in C and compiled to WebAssembly to run in the browser.';
   }
   if (TEST) {
     document.querySelector('header .meta').textContent = 'TEST VERSION';
@@ -164,12 +174,14 @@
     onRuntimeInitialized: function () {
       gameReady = true;
       if (TEST) tuneBomb();
-      if (TEST && /[?&]boss\b/.test(location.search)) Module._set_boss_time(5);
-      if (TEST && /[?&]worm\b/.test(location.search)) Module._skip_to_worm();
+      if ((TEST || V2) && /[?&]boss\b/.test(location.search)) Module._set_boss_time(5);
+      if ((TEST || V2) && /[?&]worm\b/.test(location.search)) Module._skip_to_worm();
       // The later fights start 5 seconds in, with the sort of gear a player has by then.
-      if (TEST && /[?&]eye2\b/.test(location.search)) Module._start_from(355, 2, 5, 5, 5, 40);
-      if (TEST && /[?&]worm2\b/.test(location.search)) Module._start_from(475, 3, 7, 7, 8, 50);
-      if (TEST && /[?&]both\b/.test(location.search)) Module._start_from(595, 4, 7, 10, 14, 60);
+      if ((TEST || V2) && /[?&]eye2\b/.test(location.search)) Module._start_from(355, 2, 5, 5, 5, 40);
+      if ((TEST || V2) && /[?&]worm2\b/.test(location.search)) Module._start_from(475, 3, 7, 7, 8, 50);
+      if ((TEST || V2) && /[?&]both\b/.test(location.search)) Module._start_from(595, 4, 7, 10, 14, 60);
+      if (V2 && /[?&]thief\b/.test(location.search)) Module._start_from(121, 1, 1, 3, 2, 25);
+      if (V2 && /[?&]splitter\b/.test(location.search)) Module._start_from(180, 1, 1, 3, 2, 25);
     },
     canvas: document.getElementById('canvas'),
     print: function (t) { console.log(t); },

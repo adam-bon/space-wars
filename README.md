@@ -26,6 +26,8 @@ The first visit saves the whole game (about 5 MB) on your device, and after that
 
 ## Test site
 
+**Version 2.0** is at https://adam-bon.github.io/space-wars/2.0/. The enemies turn up one kind at a time: chargers, shooters at 25 seconds, stalkers at 1 minute, then a thief that races you to the pickups and keeps whatever it gets (after the first boss), and a splitter that breaks into three when it's shot (at 3 minutes). It lives on the `space-wars-2.0` branch and is built with `./build.sh 2.0`. Add `?thief` or `?splitter` to its address to start there, or any of the boss links below.
+
 New features get tried out at https://adam-bon.github.io/space-wars/test/ before they go into the live game. Add `?boss`, `?worm`, `?eye2`, `?worm2` or `?both` to the address to go straight to one of the boss fights. It has sliders for tuning, keeps its own high scores and isn't saved for offline play.
 
 `./build.sh test` builds it into `docs/test/`. GitHub Pages only serves `main`, so a feature branch's test build gets committed to `main` too, without the rest of the branch.

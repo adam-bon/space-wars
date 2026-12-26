@@ -23,7 +23,7 @@ files = sorted(
     p.relative_to(site).as_posix()
     for p in site.rglob("*")
     if p.is_file() and p.name != "sw.js" and not p.name.startswith(".")
-    and p.relative_to(site).parts[0] != "test"  # the test site isn't part of the game
+    and p.relative_to(site).parts[0] not in ("test", "2.0")  # the test site and version 2.0 aren't part of this game
 )
 
 template = (web / "sw.js").read_text(encoding="utf-8")
