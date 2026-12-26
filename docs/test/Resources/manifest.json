@@ -1,5 +1,5 @@
 {
- "version": "492c23c31dc2",
+ "version": "53ad893cef5f",
  "images": [
   "alienbullet.png",
   "ammo.png",
@@ -25,7 +25,15 @@
   "shield.png",
   "shooter.png",
   "small_shield.png",
-  "stalker.png"
+  "stalker.png",
+  "worm_core@2x.png",
+  "worm_core_hit@2x.png",
+  "worm_core_hurt@2x.png",
+  "worm_head@2x.png",
+  "worm_head_open@2x.png",
+  "worm_piece@2x.png",
+  "worm_shot@2x.png",
+  "worm_tail@2x.png"
  ],
  "fonts": [
   "retro.ttf"
@@ -33,6 +41,7 @@
  "sounds": [
   "alarm.wav",
   "bullet.wav",
+  "clink.wav",
   "explosion.wav",
   "game_over.wav",
   "laser_recharge.wav",
