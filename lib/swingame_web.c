@@ -46,6 +46,7 @@ EM_JS(double, js_now, (void), { return SG.now(); });
 EM_JS(void, js_process_events, (void), { SG.processEvents(); });
 EM_JS(int, js_key_down, (int code), { return SG.keys.has(code) ? 1 : 0; });
 EM_JS(int, js_mouse_clicked, (int button), { return SG.clicked.has(button) ? 1 : 0; });
+EM_JS(int, js_mouse_down, (int button), { return SG.pressed.has(button) ? 1 : 0; });
 EM_JS(float, js_mouse_x, (void), { return SG.mouse.x; });
 EM_JS(float, js_mouse_y, (void), { return SG.mouse.y; });
 EM_JS(void, js_start_reading, (uint32_t c, int max, int font, int x, int y), {
@@ -333,6 +334,11 @@ bool key_down(key_code key)
 bool mouse_clicked(mouse_button button)
 {
     return js_mouse_clicked((int)button) != 0;
+}
+
+bool mouse_down(mouse_button button)
+{
+    return js_mouse_down((int)button) != 0;
 }
 
 float mouse_x(void)

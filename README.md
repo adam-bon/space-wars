@@ -4,11 +4,11 @@ A top-down space shooter I wrote in C for a uni assignment at Swinburne (COS6000
 
 **Play it:** https://adam-bon.github.io/space-wars/
 
-Move with the mouse, click or press <kbd>Space</kbd> to fire, <kbd>Alt</kbd>+<kbd>Enter</kbd> for full screen, <kbd>Esc</kbd> to go back to the menu. Shooters fly in from the sides and fire at you, chargers dive down the screen, and stalkers home in on you. Pick up ammo and shields as they drift past. Grab a blinking bomb and you can set it off with a right click, <kbd>Ctrl</kbd> or <kbd>Cmd</kbd> (or the button on a touch screen), which fires a ring of shots in every direction. You can only carry one at a time. The wave goes up at 25 seconds, 1 minute and 2 minutes, and so do the points you earn for staying alive. At 2 minutes there's also a boss.
+Move with the mouse, click or press <kbd>Space</kbd> to fire, <kbd>Alt</kbd>+<kbd>Enter</kbd> for full screen, <kbd>Esc</kbd> to go back to the menu. Shooters fly in from the sides and fire at you, chargers dive down the screen, and stalkers home in on you. Pick up ammo and shields as they drift past. Grab a blinking bomb and you can set it off with a right click, <kbd>Ctrl</kbd> or <kbd>Cmd</kbd> (or the button on a touch screen), which fires a ring of shots in every direction. You can only carry one at a time. The wave goes up at 25 seconds, 1 minute and 2 minutes, and so do the points you earn for staying alive. At 2 minutes there's also a boss, and beating it gets you one of three power-ups for the rest of the game.
 
 ## Running it in a browser
 
-SwinGame (built on SDL 1.2) has no WebAssembly version, so [`lib/`](lib) has a small stand-in for the 43 SwinGame functions the game calls. They have the same names and signatures, but run on the browser's canvas, input events and Web Audio. The 2017 game code is untouched, apart from the bomb pickup and the boss, added in 2026. [Emscripten](https://emscripten.org)'s Asyncify lets its original blocking game loops run in a browser tab.
+SwinGame (built on SDL 1.2) has no WebAssembly version, so [`lib/`](lib) has a small stand-in for the 43 SwinGame functions the game calls. They have the same names and signatures, but run on the browser's canvas, input events and Web Audio. The 2017 game code is untouched, apart from the bomb pickup, the boss and its power-ups, added in 2026. [Emscripten](https://emscripten.org)'s Asyncify lets its original blocking game loops run in a browser tab.
 
 A few details carried over from the original:
 

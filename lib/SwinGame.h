@@ -113,6 +113,7 @@ void process_events(void);
 bool window_close_requested(void);
 bool key_down(key_code key);
 bool mouse_clicked(mouse_button button);
+bool mouse_down(mouse_button button);
 float mouse_x(void);
 float mouse_y(void);
 void show_mouse(void);

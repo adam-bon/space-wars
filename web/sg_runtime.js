@@ -31,6 +31,7 @@ var SG = {
   keys: new Set(),     // SDL 1.2 key codes currently down
   releaseNext: new Set(),
   clicked: new Set(),
+  pressed: new Set(),  // mouse buttons (or a finger, as the left one) held down on the game
   mouse: { x: 0, y: 0 },
   reading: null,       // {text, max, font, color, x, y} while reading text
   readText: '',
@@ -303,6 +304,10 @@ SG.tapKey = function (code) {
 };
 
 SG.attachInput = function () {
+  // Which buttons are down now. A press only counts if it starts on the game.
+  function pushButtons(e) {
+    SG.queue.push({ t: 'buttons', held: e.buttons, start: e.target === SG.canvas });
+  }
   window.addEventListener('keydown', function (e) {
     var code = SG.keyCode(e);
     // keep Alt from opening the browser's menu, and keys from scrolling the page
@@ -321,13 +326,17 @@ SG.attachInput = function () {
     // as a move, not a pointerup. Without this, a right click would get lost
     // whenever it overlapped a left click.
     if (e.button >= 0 && e.target === SG.canvas && !(e.buttons & [1, 4, 2][e.button])) SG.pushClick(e.button);
+    if (e.button >= 0) pushButtons(e);
   });
   window.addEventListener('pointerdown', function (e) {
     if (!SG.canvas) return;
     var p = SG.toCanvas(e.clientX, e.clientY);
     SG.queue.push({ t: 'move', x: p.x, y: p.y });
+    pushButtons(e);
   });
+  window.addEventListener('pointercancel', pushButtons);
   window.addEventListener('pointerup', function (e) {
+    pushButtons(e);
     if (!SG.canvas || e.target !== SG.canvas) return;
     var p = SG.toCanvas(e.clientX, e.clientY);
     SG.queue.push({ t: 'move', x: p.x, y: p.y });
@@ -364,6 +373,12 @@ SG.processEvents = function () {
       }
     } else if (ev.t === 'blur') {
       SG.keys.clear();
+      SG.pressed.clear();
+    } else if (ev.t === 'buttons') {
+      [1, 4, 2].forEach(function (bit, k) {
+        if (!(ev.held & bit)) SG.pressed.delete(k + 1);
+        else if (ev.start) SG.pressed.add(k + 1);
+      });
     } else if (ev.t === 'move') {
       SG.mouse.x = ev.x; SG.mouse.y = ev.y;
     } else if (ev.t === 'click') {

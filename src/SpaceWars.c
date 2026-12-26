@@ -53,6 +53,14 @@ int max_bombs = 1;    //how many bombs the player can carry
 #define BOSS_ITEM_TIME 3      //pickups come faster during the fight, because the player needs the ammo
 int boss_time = 120;          //how many seconds into the game the boss arrives
 
+#define POWER_CHOICES 3
+#define POWER_FLY_FRAMES 60       //how long the power-ups take to float into place
+#define AMMO_DROP 5
+#define RAPID_FIRE_FRAMES 10      //frames between shots: 6 a second
+#define RAPID_FIRE_AMMO_DROP 18   //enough for 3 seconds
+#define AUTO_SHIELD_FRAMES 1200   //20 seconds
+#define BOMB_FACTORY_FRAMES 1500  //25 seconds
+
 
 typedef enum alien_kind {shooter, charger, stalker} alien_kind; //type of alien
 
@@ -109,6 +117,8 @@ typedef struct alien_data {
 } alien_data;
 
 
+typedef enum power_kind {no_power, rapid_fire, auto_shield, bomb_factory} power_kind; //the boss drops three power-ups. The player keeps the one they pick until they die
+
 typedef struct player_data {
 //
 // The player controls a spaceship while avoiding and shooting enemies - this is the associated data
@@ -121,11 +131,14 @@ typedef struct player_data {
     int bombs;                          //how many bombs the player is carrying
     bool fire_key_held;                 //was the fire key already down last frame?
     bool bomb_key_held;                 //and the bomb key?
+    enum power_kind power;              //the power-up from beating the boss
+    int power_frames;                   //how far along the next free shield or bomb is
+    int fire_cooldown;                  //how many frames until rapid fire can shoot again
     bool alive;                         //is the player alive?
 
 } player_data;
 
-typedef enum boss_state {boss_waiting, boss_warning, boss_arriving, boss_fighting, boss_dying, boss_beaten} boss_state;
+typedef enum boss_state {boss_waiting, boss_warning, boss_arriving, boss_fighting, boss_dying, boss_reward, boss_beaten} boss_state;
 
 typedef struct boss_shot {
 //
@@ -135,6 +148,15 @@ typedef struct boss_shot {
     float x, y;
     float dx, dy;
 } boss_shot;
+
+typedef struct power_up {
+//
+// One of the power-ups that float out of the boss when it's beaten
+//
+    enum power_kind kind;
+    float x, y;     //the middle of it
+    bool ready;     //can it be picked up yet?
+} power_up;
 
 typedef struct boss_data {
 //
@@ -151,6 +173,7 @@ typedef struct boss_data {
     int touch_frames;               //how many more frames until touching it can hurt the player again
     float angle;                    //how far round the blades are, in degrees
     boss_shot shots[MAX_BOSS_SHOTS];
+    power_up choices[POWER_CHOICES]; //its reward
 } boss_data;
 
 typedef struct high_score{
@@ -214,6 +237,9 @@ void load_resources()
     load_bitmap_named("boss_eye_hit", "boss_eye_hit@2x.png");
     load_bitmap_named("boss_pupil", "boss_pupil@2x.png");
     load_bitmap_named("boss_shot", "boss_shot@2x.png");
+    load_bitmap_named("power_rapid", "power_rapid@2x.png");
+    load_bitmap_named("power_shield", "power_shield@2x.png");
+    load_bitmap_named("power_bomb", "power_bomb@2x.png");
 
     load_bitmap_named("gameover", "gameover@2x.png");
 
@@ -404,6 +430,9 @@ void setup_player(player_data *player)
     player->bombs = 0;
     player->fire_key_held = false;
     player->bomb_key_held = false;
+    player->power = no_power;
+    player->power_frames = 0;
+    player->fire_cooldown = 0;
 
     for (i = 0; i < MAX_BULLETS; i++)
     {
@@ -648,7 +677,21 @@ void handle_input(player_data *player, bomb_data *bomb)
     fire_key = key_down(VK_SPACE);
     bomb_key = key_down(VK_LCTRL) || key_down(VK_RCTRL) || key_down(VK_LMETA) || key_down(VK_RMETA);
 
-    if (mouse_clicked(LEFT_BUTTON) || (fire_key && !player->fire_key_held))
+    if (player->fire_cooldown > 0)
+    {
+        player->fire_cooldown --;
+    }
+
+    if (player->power == rapid_fire)
+    {
+        //keeps firing for as long as the button or key is held
+        if ((mouse_down(LEFT_BUTTON) || mouse_clicked(LEFT_BUTTON) || fire_key) && player->fire_cooldown == 0)
+        {
+            fire_player_bullet(player->player_bullet, player);
+            player->fire_cooldown = RAPID_FIRE_FRAMES;
+        }
+    }
+    else if (mouse_clicked(LEFT_BUTTON) || (fire_key && !player->fire_key_held))
     {
         fire_player_bullet(player->player_bullet, player);
     }
@@ -757,6 +800,90 @@ void draw_centred(bitmap bmp, float x, float y)
     draw_bitmap(bmp, x - bitmap_width(bmp)/2, y - bitmap_height(bmp)/2);
 }
 
+void draw_text_centred(const char *text, color text_color, int size, float x, float y)
+//every character in this font is half as wide as the font size
+{
+    draw_text(text, text_color, load_font("retro.ttf", size), x - strlen(text) * size / 4.0, y);
+}
+
+bitmap power_bitmap(power_kind kind)
+{
+    switch (kind)
+    {
+        case rapid_fire: return bitmap_named("power_rapid");
+        case auto_shield: return bitmap_named("power_shield");
+        case bomb_factory: return bitmap_named("power_bomb");
+        default: return 0;
+    }
+}
+
+const char *power_name(power_kind kind)
+{
+    switch (kind)
+    {
+        case rapid_fire: return "Rapid fire";
+        case auto_shield: return "Auto-shield";
+        case bomb_factory: return "Bomb factory";
+        default: return "";
+    }
+}
+
+const char *power_effect(power_kind kind)
+//what the power-up does, in a few words
+{
+    switch (kind)
+    {
+        case rapid_fire: return "Hold to keep firing";
+        case auto_shield: return "Recharges in 20s";
+        case bomb_factory: return "Free bomb every 25s";
+        default: return "";
+    }
+}
+
+void draw_choices(const boss_data *boss)
+//render the power-ups to choose from, bobbing gently, with what they do
+{
+    int i;
+
+    draw_text_centred(boss->frames < 90 ? "+1000" : "CHOOSE ONE", ColorYellow, 60, 400, 130);
+
+    for (i = 0; i < POWER_CHOICES; i++)
+    {
+        const power_up *choice = &boss->choices[i];
+
+        draw_centred(power_bitmap(choice->kind), choice->x, choice->y + sin(boss->frames * 0.06 + i) * 4);
+
+        if (boss->frames > POWER_FLY_FRAMES)
+        {
+            draw_text_centred(power_name(choice->kind), ColorYellow, 24, choice->x, choice->y + 42);
+            draw_text_centred(power_effect(choice->kind), ColorWhite, 16, choice->x, choice->y + 70);
+        }
+    }
+}
+
+void draw_power(const player_data *player)
+//render the player's power-up above their bombs, with the seconds until the next free shield or bomb
+{
+    static bitmap icons[bomb_factory + 1]; //small versions, only made once
+    char seconds[12];
+    int full = player->power == auto_shield ? AUTO_SHIELD_FRAMES : BOMB_FACTORY_FRAMES;
+
+    if (player->power != no_power)
+    {
+        if (!icons[player->power])
+        {
+            icons[player->power] = rotate_scale_bitmap(power_bitmap(player->power), 0, 0.6);
+        }
+        draw_bitmap(icons[player->power], 4, 434);
+
+        if (player->power_frames > 0)
+        {
+            sprintf(seconds, "%ds", (full - player->power_frames) / 60 + 1);
+            draw_text(seconds, ColorGrey, load_font("retro.ttf", 24), 50, 436);
+        }
+    }
+}
+
 void draw_boss(const boss_data *boss, const player_data *player)
 //render the boss, its shots and its health
 {
@@ -769,6 +896,10 @@ void draw_boss(const boss_data *boss, const player_data *player)
         {
             draw_text("WARNING", ColorRed, load_font("retro.ttf", 60), 295, 230);
         }
+    }
+    else if (boss->state == boss_reward)
+    {
+        draw_choices(boss);
     }
     else if (boss_is_here(boss))
     {
@@ -804,9 +935,9 @@ void draw_boss(const boss_data *boss, const player_data *player)
             fill_rectangle(ColorRed, 250, 10, 300 * boss->health / BOSS_HEALTH, 12);
         }
     }
-    else if (boss->state == boss_beaten && boss->frames < 150)
+    else if (boss->state == boss_beaten && boss->frames < 120)
     {
-        draw_text("+1000", ColorYellow, load_font("retro.ttf", 60), 325, 230);
+        draw_text_centred(power_name(player->power), ColorYellow, 60, 400, 130);
     }
 
     for (i = 0; i < MAX_BOSS_SHOTS; i++)
@@ -877,6 +1008,7 @@ void draw_game(const game_data *game)
     
     //draw_text("Ammo: ",  ColorYellow, load_font("retro.ttf", 24), 0, 570);
     draw_bitmap_named(game->player.bombs > 0 ? "bomb_lit" : "bomb", 5, 474); //its light is on when there's one ready to fire
+    draw_power(&game->player);
     draw_text(strbombs, ColorYellow, load_font("retro.ttf", 24), 50, 474);
     draw_bitmap_named("small_shield", 5, 512);
     draw_text(strshield, ColorYellow, load_font("retro.ttf", 24), 50, 512);
@@ -1132,22 +1264,139 @@ void start_boss(game_data *game)
     play_sound_effect_named("alarm");
 }
 
-void finish_boss(game_data *game)
-//the player has won: hand out the reward and bring the normal aliens back
+void drop_power_ups(game_data *game)
+//the boss is dead: hand out the points and a shield, and let the power-ups float out of it. Everything else waits for the player to choose.
 {
     int i;
 
-    game->boss.state = boss_beaten;
+    game->boss.state = boss_reward;
     game->boss.frames = 0;
     game->score += BOSS_REWARD;
     game->player.shield += 1;
     play_sound_effect_named("shield_active");
+
+    for (i = 0; i < POWER_CHOICES; i++)
+    {
+        game->boss.choices[i].kind = (power_kind) (rapid_fire + i);
+        game->boss.choices[i].x = game->boss.x;
+        game->boss.choices[i].y = game->boss.y;
+        game->boss.choices[i].ready = false;
+    }
+}
+
+int bomb_limit(const player_data *player)
+//how many bombs the player can carry. Twice as many after the boss, to make room for the doubled drops
+{
+    return player->power == no_power ? max_bombs : max_bombs * 2;
+}
+
+int ammo_drop(const player_data *player)
+//how many bullets an ammo pickup is worth. Everything but shields is doubled after the boss, and rapid fire needs even more
+{
+    if (player->power == rapid_fire)
+    {
+        return RAPID_FIRE_AMMO_DROP;
+    }
+    return player->power == no_power ? AMMO_DROP : AMMO_DROP * 2;
+}
+
+void take_power_up(game_data *game, power_kind kind)
+//the player keeps this one until they die, and gets some use out of it straight away. Then the normal aliens come back.
+{
+    int i;
+
+    game->player.power = kind;
+    game->player.power_frames = 0;
+
+    switch (kind)
+    {
+        case rapid_fire:
+            game->player.ammo += RAPID_FIRE_AMMO_DROP;
+        break;
+        case auto_shield:
+            game->player.shield += 1;
+        break;
+        case bomb_factory:
+            game->player.bombs = bomb_limit(&game->player);
+        break;
+        default:
+        break;
+    }
+
+    play_sound_effect_named("laser_recharge");
+    game->boss.state = boss_beaten;
+    game->boss.frames = 0;
     resume_timer(game->game_time);
 
     for (i = 0; i < MAX_ALIENS; i++)
     {
         resume_timer(game->aliens[i].alien_timer);
         game->aliens[i].leaving = false;
+    }
+}
+
+void update_choices(game_data *game)
+//move the power-ups into place, and check whether the player has picked one
+{
+    int i;
+    bool touching;
+    bitmap bmp;
+    power_up *choice;
+
+    for (i = 0; i < POWER_CHOICES; i++)
+    {
+        choice = &game->boss.choices[i];
+        bmp = power_bitmap(choice->kind);
+
+        if (game->boss.frames <= POWER_FLY_FRAMES)
+        {
+            choice->x += (180 + i * 220 - choice->x) * 0.12;
+            choice->y += (280 - choice->y) * 0.12;
+        }
+        else
+        {
+            touching = bitmap_collision(game->player.bmp, game->player.x, game->player.y, bmp, choice->x - bitmap_width(bmp)/2, choice->y - bitmap_height(bmp)/2);
+
+            //one that floats into the player doesn't count until they've moved off it, so nobody picks one by accident
+            if (!touching)
+            {
+                choice->ready = true;
+            }
+            else if (choice->ready)
+            {
+                take_power_up(game, choice->kind);
+                return;
+            }
+        }
+    }
+}
+
+void update_power(player_data *player)
+//auto-shield makes a new shield when there's none left, and the bomb factory makes bombs until the player can't carry any more
+{
+    if (player->power == auto_shield && player->shield == 0)
+    {
+        player->power_frames ++;
+        if (player->power_frames >= AUTO_SHIELD_FRAMES)
+        {
+            player->power_frames = 0;
+            player->shield = 1;
+            play_sound_effect_named("shield_active");
+        }
+    }
+    else if (player->power == bomb_factory && player->bombs < bomb_limit(player))
+    {
+        player->power_frames ++;
+        if (player->power_frames >= BOMB_FACTORY_FRAMES)
+        {
+            player->power_frames = 0;
+            player->bombs += 1;
+            play_sound_effect_named("laser_recharge");
+        }
+    }
+    else
+    {
+        player->power_frames = 0;
     }
 }
 
@@ -1581,7 +1830,7 @@ void check_item_collision(item_data *item, player_data *player, int *score)
         {
             case ammo: 
             {
-                player->ammo += 5;
+                player->ammo += ammo_drop(player);
                 play_sound_effect_named("laser_recharge");
                 *score += 50;
                 random_item(item);
@@ -1599,9 +1848,10 @@ void check_item_collision(item_data *item, player_data *player, int *score)
             case bomb:
             {
                 //with no room for another bomb, the pickup is just worth its points
-                if (player->bombs < max_bombs)
+                player->bombs += player->power == no_power ? 1 : 2;
+                if (player->bombs > bomb_limit(player))
                 {
-                    player->bombs += 1;
+                    player->bombs = bomb_limit(player);
                 }
                 play_sound_effect_named("laser_recharge");
                 *score += 50;
@@ -1646,10 +1896,21 @@ void update_game(game_data *game)
     check_boss_collision(&game->boss, &game->player, &game->bomb);
     if (game->boss.state == boss_dying && game->boss.frames > BOSS_DYING_FRAMES)
     {
-        finish_boss(game);
+        drop_power_ups(game);
     }
 
-    update_items(&game->items, game->boss.state == boss_arriving || game->boss.state == boss_fighting);
+    if (game->boss.state == boss_reward)
+    {
+        update_choices(game);
+        reset_timer(game->score_timer); //no points for hanging around here
+    }
+    update_power(&game->player);
+
+    //nothing new drops while the player is choosing, for the same reason
+    if (game->boss.state != boss_reward || game->items.active)
+    {
+        update_items(&game->items, game->boss.state == boss_arriving || game->boss.state == boss_fighting);
+    }
     check_item_collision(&game->items, &game->player, &game->score);
 
     //increase score increment each second the player survives if a new wave is reached:
