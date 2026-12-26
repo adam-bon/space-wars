@@ -41,6 +41,7 @@ EM_JS(void, js_draw_text, (int font, const char *text, uint32_t c, float x, floa
 EM_JS(void, js_draw_collected_text, (void), { SG.drawCollectedText(); });
 EM_JS(void, js_set_cursor, (int visible), { SG.setCursor(visible); });
 EM_JS(void, js_toggle_full_screen, (void), { SG.toggleFullScreen(); });
+EM_JS(void, js_leave_full_screen, (void), { SG.leaveFullScreen(); });
 EM_JS(double, js_now, (void), { return SG.now(); });
 EM_JS(void, js_process_events, (void), { SG.processEvents(); });
 EM_JS(int, js_key_down, (int code), { return SG.keys.has(code) ? 1 : 0; });
@@ -165,6 +166,11 @@ void refresh_screen_restrict_fps(uint32_t TargetFPS)
 void toggle_full_screen(void)
 {
     js_toggle_full_screen();
+}
+
+void leave_full_screen(void)
+{
+    js_leave_full_screen();
 }
 
 int32_t screen_width(void)

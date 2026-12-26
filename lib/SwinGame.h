@@ -61,7 +61,9 @@ typedef enum
     VK_RCTRL = 305,
     VK_LCTRL = 306,
     VK_RALT = 307,
-    VK_LALT = 308
+    VK_LALT = 308,
+    VK_RMETA = 309,     /* Command, on a Mac */
+    VK_LMETA = 310
 } key_code;
 
 /* Graphics */
@@ -69,6 +71,7 @@ void open_graphics_window(const char *caption, int32_t width, int32_t height);
 void refresh_screen(void);
 void refresh_screen_restrict_fps(uint32_t TargetFPS);
 void toggle_full_screen(void);
+void leave_full_screen(void);    /* not in SwinGame; does nothing in a window */
 int32_t screen_width(void);
 int32_t screen_height(void);
 void clear_screen_to(color toColor);

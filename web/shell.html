@@ -43,7 +43,7 @@
   #overlay button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
   #bar { width: 0; height: 3px; background: var(--lime); transition: width 0.15s; }
   #barwrap { width: 240px; height: 3px; background: var(--line); }
-  /* Touch screens have no right click or space bar, so they get a bomb button. */
+  /* Touch screens have no right click or keys, so they get a bomb button. */
   #bomb { display: none; }
   @media (hover: none) and (pointer: coarse) {
     #bomb {
@@ -89,7 +89,7 @@
 <button id="bomb" type="button">Bomb</button>
 
 <div class="controls">
-  <div>Move <kbd>mouse</kbd> &nbsp; Fire <kbd>click</kbd> &nbsp; Bomb <kbd>right click</kbd> or <kbd>Space</kbd> &nbsp; Full screen <kbd>Alt</kbd>+<kbd>Enter</kbd> &nbsp; Menu <kbd>Esc</kbd></div>
+  <div>Move <kbd>mouse</kbd> &nbsp; Fire <kbd>click</kbd> or <kbd>Space</kbd> &nbsp; Bomb <kbd>right click</kbd> or <kbd id="bombkey">Ctrl</kbd> &nbsp; Full screen <kbd>Alt</kbd>+<kbd>Enter</kbd> &nbsp; Menu <kbd>Esc</kbd></div>
   <div class="buttons">
     <button id="mute" type="button">Sound: on</button>
     <button id="fs" type="button">Full screen</button>
@@ -215,13 +215,15 @@
     },
   };
 
-  // The bomb button acts as the space bar. Its touches are kept from the game,
+  if (/Mac/.test(navigator.platform)) document.getElementById('bombkey').textContent = 'Cmd';
+
+  // The bomb button acts as the control key. Its touches are kept from the game,
   // which would otherwise fly the ship towards them.
   var bomb = document.getElementById('bomb');
   ['pointerdown', 'pointermove', 'pointerup'].forEach(function (type) {
     bomb.addEventListener(type, function (e) { e.stopPropagation(); });
   });
-  bomb.addEventListener('pointerdown', function () { SG.tapKey(32); });
+  bomb.addEventListener('pointerdown', function () { SG.tapKey(306); });
   // In full screen only what's inside the stage shows, so it moves in and out.
   document.addEventListener('fullscreenchange', function () {
     var stage = document.getElementById('stage');
@@ -235,9 +237,8 @@
     this.blur();
   };
   document.getElementById('fs').onclick = function () {
-    var stage = document.getElementById('stage');
-    if (document.fullscreenElement) document.exitFullscreen();
-    else if (stage.requestFullscreen) stage.requestFullscreen();
+    if (document.fullscreenElement) SG.leaveFullScreen();
+    else SG.enterFullScreen();
     this.blur();
   };
 </script>

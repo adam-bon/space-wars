@@ -120,7 +120,8 @@ typedef struct player_data {
     bullet player_bullet[MAX_BULLETS];  //players can fire an array of bullets           
     int shield;                         //how many shields are active
     int bombs;                          //how many bombs the player is carrying
-    bool bomb_key_held;                 //was the bomb key already down last frame?
+    bool fire_key_held;                 //was the fire key already down last frame?
+    bool bomb_key_held;                 //and the bomb key?
     bool alive;                         //is the player alive?
 
 } player_data;
@@ -402,6 +403,7 @@ void setup_player(player_data *player)
     player->ammo = 5;
     player->shield = 0;
     player->bombs = 0;
+    player->fire_key_held = false;
     player->bomb_key_held = false;
 
     for (i = 0; i < MAX_BULLETS; i++)
@@ -608,6 +610,8 @@ void handle_input(player_data *player, bomb_data *bomb)
 {
 //if the mouse is on the screen, set the player position to the mouse, otherwise limit it to the edge of the screen. Without this, that player can
 //hide half of their ship off the screen to dodge bullets    
+    bool fire_key, bomb_key;
+
     process_events();
 
     if( (mouse_x() < (screen_width()- bitmap_width(player->bmp)/2) ) && (mouse_x() > (bitmap_width(player->bmp)/2)) )
@@ -645,17 +649,22 @@ void handle_input(player_data *player, bomb_data *bomb)
     //if (key_down(VK_DOWN))
     //    player->y += SPEED;
     
-    if (mouse_clicked(LEFT_BUTTON))
+    //left click or space fires, and right click, control or command sets off a bomb. Holding a key down only counts once.
+    fire_key = key_down(VK_SPACE);
+    bomb_key = key_down(VK_LCTRL) || key_down(VK_RCTRL) || key_down(VK_LMETA) || key_down(VK_RMETA);
+
+    if (mouse_clicked(LEFT_BUTTON) || (fire_key && !player->fire_key_held))
     {
         fire_player_bullet(player->player_bullet, player);
     }
 
-    //right click or space sets off a bomb. Holding space down only sets off one.
-    if (mouse_clicked(RIGHT_BUTTON) || (key_down(VK_SPACE) && !player->bomb_key_held))
+    if (mouse_clicked(RIGHT_BUTTON) || (bomb_key && !player->bomb_key_held))
     {
         fire_bomb(bomb, player);
     }
-    player->bomb_key_held = key_down(VK_SPACE);
+
+    player->fire_key_held = fire_key;
+    player->bomb_key_held = bomb_key;
 
     if( ( key_down(VK_RALT) || key_down(VK_LALT) ) && key_down(VK_RETURN) )
     //allow toggle of full screen with ALT + ENTER
@@ -1934,6 +1943,7 @@ int main()
 {
     game_data main_game_data;
     bool newgame_clicked, highscore_clicked, quit_clicked = false;
+    bool escape_held = false; //was escape already down? The press that ends a game is still down when the menu appears
 
     //open_audio();
     open_graphics_window("Space Wars", 800, 600);
@@ -1958,6 +1968,12 @@ int main()
         highscore_clicked = menu_button_clicked(267, 538, 386, 415);
         quit_clicked = menu_button_clicked(343, 438, 429, 460);
 
+        //escape goes back one step at a time: from the game to the menu, then from full screen to a window
+        if(key_down(VK_ESCAPE) && !escape_held)
+        {
+            leave_full_screen();
+        }
+
         if(newgame_clicked)
         {
             new_game(&main_game_data);
@@ -1967,6 +1983,8 @@ int main()
         {
             display_high_scores(main_game_data.high_scores);
         }
+
+        escape_held = key_down(VK_ESCAPE);
         
         if( ( key_down(VK_RALT) || key_down(VK_LALT) ) && key_down(VK_RETURN) )
         {

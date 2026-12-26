@@ -219,12 +219,34 @@ SG.toggleFullScreen = function () {
   var t = performance.now();
   if (t - SG.lastFullscreenToggle < 500) return;
   SG.lastFullscreenToggle = t;
-  var stage = document.getElementById('stage');
-  try {
-    if (document.fullscreenElement) document.exitFullscreen();
-    else if (stage.requestFullscreen) stage.requestFullscreen().catch(function () {});
-  } catch (e) { /* the browser said no; carry on windowed */ }
+  if (document.fullscreenElement) SG.leaveFullScreen();
+  else SG.enterFullScreen();
 };
+
+// In full screen, a browser uses up the first press of Escape on leaving it,
+// and the game never hears about it. Chrome and Edge will pass Escape on if
+// asked, so it can go back to the menu without leaving full screen. (Holding it
+// down still leaves.) In other browsers, one press does both.
+SG.leavingFullScreen = false;
+SG.enterFullScreen = function () {
+  var stage = document.getElementById('stage');
+  if (!stage.requestFullscreen) return;
+  Promise.resolve(stage.requestFullscreen()).then(function () {
+    if (navigator.keyboard && navigator.keyboard.lock) return navigator.keyboard.lock(['Escape']);
+  }).catch(function () { /* the browser said no; carry on */ });
+};
+SG.leaveFullScreen = function () {
+  if (!document.fullscreenElement) return;
+  SG.leavingFullScreen = true;
+  document.exitFullscreen();
+};
+document.addEventListener('fullscreenchange', function () {
+  if (document.fullscreenElement) return;
+  // Phones leave full screen with a swipe, which shouldn't end the game.
+  var touch = matchMedia('(hover: none) and (pointer: coarse)').matches;
+  if (!SG.leavingFullScreen && !touch) SG.tapKey(27);
+  SG.leavingFullScreen = false;
+});
 
 // ---------------------------------------------------------------- audio
 
@@ -250,7 +272,7 @@ SG.KEYS = {
   Enter: 13, NumpadEnter: 13, Escape: 27, Backspace: 8, Tab: 9, Space: 32, Delete: 127,
   ArrowUp: 273, ArrowDown: 274, ArrowRight: 275, ArrowLeft: 276,
   ShiftRight: 303, ShiftLeft: 304, ControlRight: 305, ControlLeft: 306,
-  AltRight: 307, AltLeft: 308,
+  AltRight: 307, AltLeft: 308, MetaRight: 309, MetaLeft: 310,
 };
 SG.keyCode = function (e) {
   if (SG.KEYS[e.code] !== undefined) return SG.KEYS[e.code];
@@ -335,6 +357,11 @@ SG.processEvents = function () {
     } else if (ev.t === 'up') {
       if (pressedNow.has(ev.code)) SG.releaseNext.add(ev.code);
       else SG.keys.delete(ev.code);
+      // Macs don't say when a key is let go while Command is down, so when
+      // Command comes up, let go of everything that was already down.
+      if (ev.code === 309 || ev.code === 310) {
+        SG.keys.forEach(function (k) { if (!pressedNow.has(k)) SG.keys.delete(k); });
+      }
     } else if (ev.t === 'blur') {
       SG.keys.clear();
     } else if (ev.t === 'move') {
@@ -356,6 +383,7 @@ SG.textKey = function (ev) {
   if (ev.code === 13) { SG.readText = r.text; SG.reading = null; }
   else if (ev.code === 27) { SG.readText = ''; SG.reading = null; }
   else if (ev.code === 8) { r.text = r.text.slice(0, -1); SG.readText = r.text; }
+  else if (ev.key === ' ' && !r.text) { /* someone still firing when they died, not a name */ }
   else if (ev.key && ev.key.length === 1 && ev.key >= ' ' && ev.key <= '~' && r.text.length < r.max) {
     r.text += ev.key; SG.readText = r.text;
   }
