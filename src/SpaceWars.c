@@ -149,6 +149,7 @@ typedef struct player_data {
     int bomb_frames;                    //and the next free bomb
     int fire_cooldown;                  //how many frames until rapid fire can shoot again
     bool fire_pressed;                  //has fire just been pressed? This is how a power-up gets picked
+    bool fire_blocked;                  //after picking one, fire has to be let go of before it shoots again
     bool alive;                         //is the player alive?
 
 } player_data;
@@ -519,6 +520,7 @@ void setup_player(player_data *player)
     }
     player->fire_cooldown = 0;
     player->fire_pressed = false;
+    player->fire_blocked = false;
 
     for (i = 0; i < MAX_BULLETS; i++)
     {
@@ -818,9 +820,13 @@ void handle_input(player_data *player, bomb_data *bomb, bool can_shoot)
         player->fire_cooldown --;
     }
 
-    if (!can_shoot)
+    if (!can_shoot || player->fire_blocked)
     {
-        //no shooting while there's a power-up to choose
+        //no shooting while there's a power-up to choose, or with the press that picked it
+        if (!fire_key && !mouse_down(LEFT_BUTTON))
+        {
+            player->fire_blocked = false;
+        }
     }
     else if (player->powers[rapid_fire])
     {
@@ -1619,6 +1625,7 @@ void take_power_up(game_data *game, power_kind kind)
     int i;
 
     game->player.powers[kind] = true;
+    game->player.fire_blocked = true;
     game->boss.picked = kind;
 
     switch (kind)
