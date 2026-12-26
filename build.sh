@@ -15,16 +15,22 @@ if [ "${1:-}" = test ] || [ "${1:-}" = 2.0 ]; then
 fi
 mkdir -p "$OUT/Resources"
 
+# The two computers in a co-op game have to be running the same code, so the page
+# gets a number that changes whenever any of it does.
+BUILD=$(cat src/*.c lib/*.c lib/*.h web/*.js web/*.html | sha256sum | cut -c1-10)
+sed "s/%BUILD%/$BUILD/" web/shell.html > build_shell.html
+
 # The game's main() is renamed so lib/swingame_web.c can wrap it.
 emcc -c src/SpaceWars.c -o build_spacewars.o -Ilib -std=c99 -O2 -Dmain=spacewars_main
-emcc build_spacewars.o lib/swingame_web.c lib/tuning.c $EXTRA \
+emcc build_spacewars.o lib/swingame_web.c lib/coop.c lib/tuning.c $EXTRA \
   -Ilib -std=c99 -O2 \
   -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536 \
   -sFORCE_FILESYSTEM=1 \
   -sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE='$stringToUTF8,$UTF8ToString' \
   -sALLOW_MEMORY_GROWTH=1 -sTOTAL_STACK=1048576 -sMINIFY_HTML=0 \
   --pre-js web/sg_runtime.js \
-  --shell-file web/shell.html \
+  --pre-js web/coop.js \
+  --shell-file build_shell.html \
   -o "$OUT/index.html"
 
 # Game assets, with lower-case file names (Windows didn't care about case;
@@ -51,11 +57,12 @@ for kind, names in manifest.items():
 print(json.dumps({"version": digest.hexdigest()[:12], **manifest}, indent=1))
 EOF
 cp high_scores.dat "$OUT/high_scores.dat"
+cp web/vendor/peerjs.min.js "$OUT/peerjs.min.js"   # only gets loaded for co-op
 touch "$OUT/.nojekyll"
 
 if [ "$OUT" = docs ]; then
   # Offline play. Last, because it lists and hashes everything above.
   python3 web/make_offline.py "$OUT"
 fi
-rm -f build_spacewars.o
+rm -f build_spacewars.o build_shell.html
 echo "Built $OUT/"

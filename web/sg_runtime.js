@@ -44,6 +44,8 @@ var SG = {
 
   // clock: milliseconds of visible time since start, as SwinGame's GetTicks
   t0: performance.now(),
+  pausedBy: new Set(), // why it's stopped, if it is
+  waiting: [],
   hiddenSince: null,
   hiddenTotal: 0,
   now: function () {
@@ -62,6 +64,7 @@ SG.resourceUrl = function (folder, file) {
 
 SG.loadAll = async function (manifest, onProgress) {
   SG.version = manifest.version;
+  SG.manifest = manifest;
   var jobs = [];
   var done = 0;
   var total = manifest.images.length + manifest.fonts.length + manifest.sounds.length;
@@ -136,7 +139,8 @@ SG.openWindow = function (w, h, caption) {
 // start of a frame, in processEvents.
 SG.fitScreen = function () {
   if (!SG.canvas) return;
-  SG.wantedWidth = SG.windowWidth;
+  SG.wantedWidth = Coop.worldWidth() || SG.windowWidth;
+  if (Coop.worldWidth()) return;   // two players have to have the same amount of room
   if (document.fullscreenElement) {
     var shape = Math.min(2.4, Math.max(SG.windowWidth / SG.h, window.innerWidth / window.innerHeight));
     SG.wantedWidth = 2 * Math.round(SG.h * shape / 2);
@@ -445,10 +449,7 @@ SG.attachInput = function () {
     SG.queue.push({ t: 'move', x: p.x, y: p.y });
     SG.pushClick(e.button);
   });
-  document.addEventListener('visibilitychange', function () {
-    if (document.hidden) SG.hiddenSince = performance.now();
-    else if (SG.hiddenSince !== null) { SG.hiddenTotal += performance.now() - SG.hiddenSince; SG.hiddenSince = null; }
-  });
+  document.addEventListener('visibilitychange', function () { SG.pause('hidden', document.hidden); });
 };
 
 // SwinGame's ProcessEvents: apply everything that happened since last time.
@@ -510,15 +511,25 @@ SG.textKey = function (ev) {
 
 // ---------------------------------------------------------------- waiting
 
-// Resolves after ms, but never while the tab is hidden: the game simply
-// pauses in a background tab, and SG.now() leaves out the hidden time.
+// Stops the game and its clock, for as long as there's any reason to.
+SG.pause = function (why, on) {
+  var was = SG.pausedBy.size > 0;
+  if (on) SG.pausedBy.add(why); else SG.pausedBy.delete(why);
+  if (!was && on) SG.hiddenSince = performance.now();
+  if (was && SG.pausedBy.size === 0) {
+    SG.hiddenTotal += performance.now() - SG.hiddenSince;
+    SG.hiddenSince = null;
+    SG.waiting.splice(0).forEach(function (go) { go(); });
+  }
+};
+
+// Resolves after ms, but never while the game is paused. It's paused whenever
+// the tab is hidden, and SG.now() leaves out that time.
 SG.sleep = function (ms) {
   return new Promise(function (resolve) {
-    setTimeout(function wake() {
-      if (!document.hidden) return resolve();
-      document.addEventListener('visibilitychange', function again() {
-        if (!document.hidden) { document.removeEventListener('visibilitychange', again); resolve(); }
-      });
+    setTimeout(function () {
+      if (SG.pausedBy.size === 0) resolve();
+      else SG.waiting.push(resolve);
     }, Math.max(0, ms));
   });
 };

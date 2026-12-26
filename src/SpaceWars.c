@@ -23,6 +23,7 @@
 #include <string.h>
 #include "SwinGame.h"
 #include "terminal_user_input.h"
+#include "coop.h"
 
 #define MAX_HIGH_SCORES 10
 #define SCORE_TIME_DELAY 1 //how many seconds need to pass before the score is incremented
@@ -30,9 +31,11 @@
 #define AMMO_AT_START 5
 #define BULLET_SPEED 20
 #define MAX_BULLETS 10
-#define FIRST_ALIENS 20 //the aliens in the first four waves <-MUST be divisible by 4!
-#define MAX_ALIENS 30   //the rest join in one at a time, every second wave from wave 5
-#define MAX_ITEMS 2
+#define WAVE_ALIENS 5       //how many aliens join in each of the first four waves
+#define COOP_WAVE_ALIENS 6  //and when there are two players
+#define EXTRA_ALIENS 10     //the rest join in one at a time, every second wave from wave 5
+#define MAX_ALIENS (COOP_WAVE_ALIENS * 4 + EXTRA_ALIENS)
+#define NEVER 1000000000
 #define MAX_ALIEN_BULLET_SPEED 3
 #define MAX_BOMB_SHOTS 400 //enough to set off a stack of bombs in a hurry
 #define BLAST_FRAMES 12 //how long the bomb's flash stays on screen
@@ -54,6 +57,24 @@
 #define THIEF_GAP 420         //frames between one thief coming and the next
 #define ITEM_GAP 10           //seconds between pickups...
 #define THIEF_ITEM_GAP 7      //...and once there are thieves around to steal them
+
+//Two players
+#define PLAYERS 2
+#define COOP_HEALTH 1.4       //how much tougher the bosses are
+#define COOP_ITEM_GAP 6       //each player gets a pickup of their own this often...
+#define COOP_THIEF_ITEM_GAP 4  //...and this often once there are thieves
+#define REVIVED_SHIELDS 1     //what a player gets when they're brought back
+#define MESSAGE_FRAMES 240    //how long it says that a mate's down
+#define COOP_HATCHED 3        //how many more of the queen's aliens can be out at once
+#define SAFE_FRAMES 180       //nothing can hurt a ship for this long after it starts or gets brought back
+#define CRASH_FRAMES 90       //how long the players have to get apart before they can hurt each other again
+#define FRIENDLY_FRAMES 30    //so that a mate's bomb only counts once
+#define REVIVE_CHANCE 35      //while a player's down, how many out of every 100 pickups are revives
+#define WRECK_SPEED 2.4
+#define WRECK_ANGLES 24
+#define CHOICE_FRAMES 1200    //once one player has chosen a power-up, how long the other has
+#define HISTORY 40            //how many frames the host remembers. See seen_by()
+
 #define THIRD_THIEF_WAVE 6    //there are up to two at once before this wave, and three from then on
 #define MAX_SPLINTERS 45
 #define SPLINTER_ANGLES 24    //how many pictures make a full turn
@@ -126,7 +147,7 @@ int skip_first_boss = 0;          //for the test site: go straight to the first 
 
 typedef enum alien_kind {shooter, charger, stalker, thief, splitter} alien_kind; //type of alien. The thief steals pickups, and the splitter breaks into three when it's shot
 
-typedef enum item_kind {ammo, shield, bomb} item_kind; //the pickups/powerups
+typedef enum item_kind {ammo, shield, bomb, revive} item_kind; //the pickups/powerups. A revive only turns up while one of two players is down
 
 typedef struct item {
 
@@ -207,8 +228,6 @@ typedef struct player_data {
     bullet player_bullet[MAX_BULLETS];  //players can fire an array of bullets           
     int shield;                         //how many shields are active
     int bombs;                          //how many bombs the player is carrying
-    bool fire_key_held;                 //was the fire key already down last frame?
-    bool bomb_key_held;                 //and the bomb key?
     bool powers[bomb_factory + 1];      //which power-ups they have
     int shield_frames;                  //how far along the next free shield is
     int bomb_frames;                    //and the next free bomb
@@ -216,6 +235,18 @@ typedef struct player_data {
     bool fire_pressed;                  //has fire just been pressed? This is how a power-up gets picked
     bool fire_blocked;                  //after picking one, fire has to be let go of before it shoots again
     bool alive;                         //is the player alive?
+
+    //these are for two players
+    int number;                         //0 for the host, and 1 for the player who joined
+    bool here;                          //are they still connected?
+    int seen_frame;                     //the last frame they had seen when they moved here
+    int safe_frames;                    //how many more frames nothing can hurt them for
+    int friendly_frames;                //and how many more their mate's shots can't
+    bool has_revive;                    //are they carrying one?
+    float wreck_x, wreck_y;             //the middle of what's left of their ship, once they're dead
+    float wreck_dx, wreck_dy;
+    float wreck_angle;
+    int down_frames;                    //how long they've been dead for
 
 } player_data;
 
@@ -263,6 +294,7 @@ typedef struct worm_data {
     float trail_left;                   //how far the head has gone since the newest point
     worm_piece pieces[WORM_PIECES];
     int piece_count;
+    int piece_health;                   //how much each piece starts with
     int head_health;
 } worm_data;
 
@@ -286,6 +318,7 @@ typedef struct queen_data {
     enum queen_stage stage;
     int stage_frames;                   //how long it has been this stage for
     int health[QUEEN_PARTS];
+    int heart_health;                   //how much her heart starts with
     int hurt_frames[QUEEN_PARTS];       //how many more frames each of them flashes for after being hit
     int hatching;                       //which sac is swelling up, or -1
     int hatch_frames;                   //and for how long. When there isn't one, it's how long until the next
@@ -312,16 +345,18 @@ typedef struct boss_data {
     int frames;                     //how many frames it has been in this state for
     int hurt_frames;                //how many more frames to flash for after being hit
     int rage_frames;                //how many more frames until it fires again after getting angry
-    int touch_frames;               //how many more frames until touching it can hurt the player again
+    int touch_frames[PLAYERS];      //how many more frames until touching it can hurt each player again
     float angle;                    //how far round the blades are, in degrees
     boss_shot shots[MAX_BOSS_SHOTS];
     worm_data worm;
     queen_data queen;
     blast blasts[MAX_BLASTS];
-    power_up choices[POWER_CHOICES]; //its reward
-    int choice_count;
-    enum power_kind picked;          //the one the player took
-    int hovered;                     //which of them the player is on, or -1
+    power_up choices[PLAYERS][POWER_CHOICES]; //its reward. Each player gets their own to choose from
+    int choice_count[PLAYERS];
+    enum power_kind picked[PLAYERS];  //the one they took
+    int hovered[PLAYERS];             //which of them they're on, or -1
+    bool chosen[PLAYERS];             //have they finished choosing?
+    int choice_frames;                //how long the last player has been choosing for
 } boss_data;
 
 typedef struct high_score{
@@ -343,13 +378,16 @@ typedef struct game_data {
 //
     int score;
     int wave;                         
-    player_data player;                 // There is one player
+    player_data players[PLAYERS];
+    int player_count;                   // How many of them are playing
+    int frame;                          // How many frames there have been
+    int crash_frames;                   // How many more until the players can crash into each other again
     alien_data aliens[MAX_ALIENS];      // There is an array of aliens
     bool introduced[splitter + 1];      // Which kinds the player has met
     int thief_frames;                   // How many frames until another thief can come
     splinter splinters[MAX_SPLINTERS];  // What's left of the splitters
-    item_data items;                    // Items spawn with aid the player
-    bomb_data bomb;                     // The shots and flash from the last bomb to go off
+    item_data items[PLAYERS];           // Items spawn with aid the player. There can be as many at once as there are players
+    bomb_data bombs[PLAYERS];           // The shots and flash from each player's last bomb to go off
     boss_data boss;                     // There is one boss at a time...
     boss_data partner;                  // ...until later on, when they come in pairs
     int fight;                          // How many boss fights there have been
@@ -358,8 +396,11 @@ typedef struct game_data {
     timer game_time;                     // Keeps track over overall game time
     timer score_timer;                  //this is used to increase the players score as time passes. This one will be reset each time the score is incrememted.
     high_score high_scores[MAX_HIGH_SCORES];
+    high_score coop_scores[MAX_HIGH_SCORES]; // The best teams
 
 } game_data;
+
+game_data history[HISTORY]; //the last few frames of a game with two players
 
 
 
@@ -369,11 +410,16 @@ void load_resources()
 // Load the game's resources
 //
 {
-    load_bitmap_named("menu", "menu@2x.png");
+    load_bitmap_named("title", "title@2x.png");
    
     load_bitmap_named("background", "background@2x.png");
     load_bitmap_named("player", "player.png");
+    load_bitmap_named("player2", "player2.png");
+    load_bitmap_named("wreck", "wreck@2x.png");
+    load_bitmap_named("wreck2", "wreck2@2x.png");
+    load_bitmap_named("wreck_glow", "wreck_glow@2x.png");
     load_bitmap_named("playerbullet", "playerbullet.png");
+    load_bitmap_named("playerbullet2", "playerbullet2.png");
     load_bitmap_named("bouncedbullet", "bouncedbullet.png");
     load_bitmap_named("alienbullet", "alienbullet.png");
 
@@ -401,6 +447,8 @@ void load_resources()
     load_bitmap_named("ammo", "ammo.png");
     load_bitmap_named("small_shield", "small_shield.png");
     load_bitmap_named("shield", "shield.png");
+    load_bitmap_named("revive", "revive@2x.png");
+    load_bitmap_named("revive_lit", "revive_lit@2x.png");
     load_bitmap_named("bomb", "bomb.png");
     load_bitmap_named("bomb_lit", "bomb_lit.png");
     load_bitmap_named("bombshot", "bombshot.png");
@@ -435,6 +483,7 @@ void load_resources()
     load_sound_effect_named("alarm", "alarm.wav");
     load_sound_effect_named("clink", "clink.wav");
     load_sound_effect_named("steal", "steal.wav");
+    load_sound_effect_named("revive", "revive.wav");
     load_sound_effect_named("hit_metal1", "hit_metal1.wav");
     load_sound_effect_named("hit_metal2", "hit_metal2.wav");
     load_sound_effect_named("hit_metal3", "hit_metal3.wav");
@@ -462,6 +511,100 @@ void draw_backdrop(const char *name)
         draw_bitmap_named("background", left_edge() + 800, 0);
     }
     draw_bitmap_named(name, left_edge(), 0);
+}
+
+int living_players(const game_data *game)
+{
+    int i;
+    int result = 0;
+
+    for (i = 0; i < game->player_count; i++)
+    {
+        if (game->players[i].alive) result ++;
+    }
+    return result;
+}
+
+const player_data *mate_of(const game_data *game, const player_data *player)
+//only makes sense when there are two
+{
+    return &game->players[1 - player->number];
+}
+
+const player_data *nearest_player(const game_data *game, float x, float y)
+//which of the living players is closest to this spot?
+{
+    int i;
+    float distance;
+    float best = 1000000;
+    const player_data *result = &game->players[0];
+
+    for (i = 0; i < game->player_count; i++)
+    {
+        distance = hypot(game->players[i].x + 43 - x, game->players[i].y + 44 - y);
+        if (game->players[i].alive && distance < best)
+        {
+            best = distance;
+            result = &game->players[i];
+        }
+    }
+    return result;
+}
+
+const player_data *boss_target(const game_data *game, const boss_data *boss)
+//a boss goes for one player for a while and then the other. The worm swaps between its lunges.
+{
+    int turn = boss->kind == worm_boss ? boss->worm.moves / 3 : boss->frames / 150;
+    const player_data *target = &game->players[turn % game->player_count];
+
+    if (!target->alive && game->player_count > 1)
+    {
+        target = mate_of(game, target);
+    }
+    return target;
+}
+
+const game_data *seen_by(const game_data *game, const player_data *player)
+//The second player is on another computer, so by the time they dodge something, the host has moved on by a few frames.
+//To be fair to them, whether something hit them gets decided by what was on their screen at the time, not by where everything is now.
+{
+    int behind = game->frame - player->seen_frame;
+
+    if (player->number == 0 || player->seen_frame <= 0 || behind <= 0 || behind >= HISTORY)
+    {
+        return game;
+    }
+    return &history[player->seen_frame % HISTORY];
+}
+
+bool someone_is_down(const game_data *game)
+//is there a wreck that could be brought back?
+{
+    int i;
+
+    for (i = 0; i < game->player_count; i++)
+    {
+        if (game->players[i].here && !game->players[i].alive) return living_players(game) > 0;
+    }
+    return false;
+}
+
+bool revive_is_about(const game_data *game)
+//one at a time is enough
+{
+    int i;
+
+    for (i = 0; i < game->player_count; i++)
+    {
+        if (game->players[i].has_revive || (game->items[i].active && game->items[i].kind == revive)) return true;
+    }
+    return false;
+}
+
+int for_players(int health, const game_data *game)
+//the bosses are tougher when there are two players
+{
+    return game->player_count > 1 ? round(health * COOP_HEALTH) : health;
 }
 
 bool has_bounced(const bullet *shot)
@@ -566,46 +709,52 @@ int kind_time(alien_kind kind)
     }
 }
 
-void setup_aliens(alien_data aliens[], int head_start)
+void setup_aliens(alien_data aliens[], int per_wave, int head_start)
 //
 // Initialise all of the aliens in the game
 // 
 {
     int i;
 
-    for (i = 0; i < FIRST_ALIENS/4; i++)
+    for (i = 0; i < per_wave; i++)
     {
         aliens[i] = random_alien();
-        aliens[i].spawn_time = i * 2 + rnd_upto(4) + 2; //first wave - between 2 and 13 seconds, because it's only chargers and they don't stay long
+        aliens[i].spawn_time = i * 10 / per_wave + rnd_upto(4) + 2; //first wave - between 2 and 13 seconds, because it's only chargers and they don't stay long
     }
 
-    for (i = i; i < FIRST_ALIENS/4*2; i++)
+    for (i = i; i < per_wave*2; i++)
     {
         aliens[i] = random_alien();
         aliens[i].spawn_time = rnd_upto(35) + 25; //second wave - random spawn time between 25 and 59 seconds
     }
 
-    for (i = i; i < FIRST_ALIENS/4*3; i++)
+    for (i = i; i < per_wave*3; i++)
     {
         aliens[i] = random_alien();
         aliens[i].spawn_time = rnd_upto(60) + 60; //third wave - random spawn time between 60 and 119 seconds
     }
 
-    for (i = i; i < FIRST_ALIENS; i++)
+    for (i = i; i < per_wave*4; i++)
     {
         aliens[i] = random_alien();
         aliens[i].spawn_time = rnd_upto(30) + 120; //fourth wave random spawn time between 120 and 149 seconds
     }
 
-    for (i = i; i < MAX_ALIENS; i++)
+    for (i = i; i < per_wave*4 + EXTRA_ALIENS; i++)
     {
         aliens[i] = random_alien();
-        aliens[i].spawn_time = ENDLESS_TIME + (i - FIRST_ALIENS) * 2 * WAVE_TIME + rnd_upto(WAVE_TIME); //one more every second wave from wave 5
+        aliens[i].spawn_time = ENDLESS_TIME + (i - per_wave*4) * 2 * WAVE_TIME + rnd_upto(WAVE_TIME); //one more every second wave from wave 5
     }
 
-    for (i = 0; i < MAX_ALIENS && head_start > 0; i++) //starting part of the way through, the earlier ones turn up in the first few seconds
+    for (i = 0; i < per_wave*4 + EXTRA_ALIENS && head_start > 0; i++) //starting part of the way through, the earlier ones turn up in the first few seconds
     {
         aliens[i].spawn_time = aliens[i].spawn_time > head_start ? aliens[i].spawn_time - head_start : rnd_upto(8);
+    }
+
+    for (i = per_wave*4 + EXTRA_ALIENS; i < MAX_ALIENS; i++)
+    {
+        aliens[i] = random_alien();
+        aliens[i].spawn_time = NEVER; //only there when there are two players
     }
 }
 
@@ -626,48 +775,73 @@ bitmap item_bitmap(item_kind kind)
                     break;
         case bomb: result = bitmap_named("bomb");
                     break;
+        case revive: result = bitmap_named("revive");
+                    break;
 
         default: result = 0;
     }
     return result;
 }
 
-void random_item(item_data *item)
+void reset_item(item_data *item)
 //
-// Initialise the items/pickups
+// Get rid of a pickup, and start waiting for the next one
 // 
 {
-
-        item->active = false;
-        if (rnd_upto(100) < bomb_chance)
-        {
-            item->kind = bomb;
-        }
-        else
-        {
-            item->kind = rnd_upto(2); //random chance for a shield or ammo to spawn
-        }
-
-        item->bmp = item_bitmap(item->kind);
+    item->active = false;
+    item->kind = ammo; //until it turns up. See choose_item_kind()
+    item->bmp = item_bitmap(item->kind);
+    item->spawn_time = ITEM_GAP;
+    if (!item->item_timer)
+    {
         item->item_timer = create_timer();
         start_timer(item->item_timer);
-        item->spawn_time = ITEM_GAP;
-        
+    }
+    reset_timer(item->item_timer);
 }
 
-void setup_player(player_data *player)
+item_kind choose_item_kind(const game_data *game, bool boss_fight)
+//what should the next pickup be?
+{
+    if (someone_is_down(game) && !revive_is_about(game) && rnd_upto(100) < REVIVE_CHANCE)
+    {
+        return revive;
+    }
+    if (boss_fight && rnd_upto(4) > 0) //the players need the ammo
+    {
+        return ammo;
+    }
+    if (rnd_upto(100) < bomb_chance)
+    {
+        return bomb;
+    }
+    return (item_kind) rnd_upto(2); //random chance for a shield or ammo to spawn
+}
+
+void setup_player(player_data *player, int number, int count)
 //initiliase the player record with all the required data.
 {
     int i;
 
-    player->bmp = bitmap_named("player");
-    player->x = round((screen_width() - bitmap_width(player->bmp)) / 2);
+    player->number = number;
+    player->here = true;
+    player->alive = true;
+    player->seen_frame = 0;
+    player->safe_frames = count > 1 ? SAFE_FRAMES : 0; //so that they don't crash into each other before they've started
+    player->friendly_frames = 0;
+    player->has_revive = false;
+    player->wreck_x = 0;
+    player->wreck_y = 0;
+    player->wreck_dx = 0;
+    player->wreck_dy = 0;
+    player->wreck_angle = 0;
+
+    player->bmp = bitmap_named(number == 0 ? "player" : "player2");
+    player->x = round(screen_width() * (number + 1) / (count + 1) - bitmap_width(player->bmp) / 2);
     player->y = screen_height() - bitmap_height(player->bmp);
     player->ammo = start_ammo;
     player->shield = start_shields;
     player->bombs = start_bombs;
-    player->fire_key_held = false;
-    player->bomb_key_held = false;
     player->shield_frames = 0;
     player->bomb_frames = 0;
     for (i = no_power; i <= bomb_factory; i++)
@@ -681,6 +855,7 @@ void setup_player(player_data *player)
     for (i = 0; i < MAX_BULLETS; i++)
     {
         player->player_bullet[i] = setup_bullet(true);
+        player->player_bullet[i].bmp = bitmap_named(number == 0 ? "playerbullet" : "playerbullet2");
     }
 
 }
@@ -699,7 +874,17 @@ void setup_bomb(bomb_data *bomb)
     }
 }
 
-void setup_eye(boss_data *boss)
+void clear_touches(boss_data *boss)
+{
+    int i;
+
+    for (i = 0; i < PLAYERS; i++)
+    {
+        boss->touch_frames[i] = 0;
+    }
+}
+
+void setup_eye(boss_data *boss, const game_data *game)
 //turn the boss into the eye, waiting above the screen
 {
     int i;
@@ -709,11 +894,11 @@ void setup_eye(boss_data *boss)
     boss->x = screen_width()/2;
     boss->y = -bitmap_height(bitmap_named("boss"));
     boss->dx = 2;
-    boss->health = BOSS_HEALTH;
+    boss->health = for_players(BOSS_HEALTH, game);
     boss->most_health = boss->health;
     boss->hurt_frames = 0;
     boss->rage_frames = 0;
-    boss->touch_frames = 0;
+    clear_touches(boss);
     boss->angle = 0;
 
     for (i = 0; i < BOSS_FRAMES; i++)
@@ -726,7 +911,7 @@ void setup_eye(boss_data *boss)
     }
 }
 
-void setup_queen(boss_data *boss)
+void setup_queen(boss_data *boss, const game_data *game)
 //turn the boss into the queen, waiting above the screen
 {
     int i;
@@ -738,7 +923,7 @@ void setup_queen(boss_data *boss)
     boss->dx = 1;
     boss->hurt_frames = 0;
     boss->rage_frames = 0;
-    boss->touch_frames = 0;
+    clear_touches(boss);
     boss->angle = 0;
     boss->health = 0;
 
@@ -750,24 +935,30 @@ void setup_queen(boss_data *boss)
     queen->ribs = 0;
     for (i = 0; i < QUEEN_PARTS; i++)
     {
-        queen->health[i] = i < QUEEN_SACS ? SAC_HEALTH : i < QUEEN_HEART ? GUN_HEALTH : HEART_HEALTH;
+        queen->health[i] = for_players(i < QUEEN_SACS ? SAC_HEALTH : i < QUEEN_HEART ? GUN_HEALTH : HEART_HEALTH, game);
         queen->hurt_frames[i] = 0;
         boss->health += queen->health[i];
     }
+    queen->heart_health = queen->health[QUEEN_HEART];
     boss->most_health = boss->health;
 }
 
-void setup_boss(boss_data *boss)
+void setup_boss(boss_data *boss, const game_data *game)
 //the boss waits until its time comes
 {
     int i;
 
-    setup_eye(boss);
+    setup_eye(boss, game);
     boss->state = boss_waiting;
     boss->frames = 0;
     boss->reward = BOSS_REWARD;
-    boss->choice_count = 0;
-    boss->picked = no_power;
+    for (i = 0; i < PLAYERS; i++)
+    {
+        boss->choice_count[i] = 0;
+        boss->picked[i] = no_power;
+        boss->hovered[i] = -1;
+        boss->chosen[i] = false;
+    }
 
     for (i = 0; i < MAX_BOSS_SHOTS; i++)
     {
@@ -780,7 +971,7 @@ void setup_boss(boss_data *boss)
     }
 }
 
-void setup_worm(boss_data *boss)
+void setup_worm(boss_data *boss, const game_data *game)
 //turn the boss into the worm, stretched out in a line off the left of the screen.
 {
     int i;
@@ -788,7 +979,7 @@ void setup_worm(boss_data *boss)
 
     boss->kind = worm_boss;
     boss->hurt_frames = 0;
-    boss->touch_frames = 0;
+    clear_touches(boss);
 
     worm->x = -70;
     worm->y = 150;
@@ -802,8 +993,9 @@ void setup_worm(boss_data *boss)
     worm->trail_newest = 0;
     worm->trail_left = 0;
     worm->piece_count = WORM_PIECES;
-    worm->head_health = WORM_HEAD_HEALTH;
-    boss->health = WORM_PIECES * WORM_PIECE_HEALTH + WORM_HEAD_HEALTH;
+    worm->piece_health = for_players(WORM_PIECE_HEALTH, game);
+    worm->head_health = for_players(WORM_HEAD_HEALTH, game);
+    boss->health = WORM_PIECES * worm->piece_health + worm->head_health;
     boss->most_health = boss->health;
 
     for (i = 0; i < TRAIL_POINTS; i++)
@@ -815,19 +1007,22 @@ void setup_worm(boss_data *boss)
 
     for (i = 0; i < worm->piece_count; i++)
     {
-        worm->pieces[i].health = WORM_PIECE_HEALTH;
+        worm->pieces[i].health = worm->piece_health;
         worm->pieces[i].hurt_frames = 0;
         worm->pieces[i].distance = WORM_NECK + i * WORM_SPACING;
     }
 }
 
-void setup_game(game_data *game)
+void setup_game(game_data *game, int players)
 //
 // Initialise the game data
 //
 {
     int i;
 
+    game->player_count = players;
+    game->frame = 0;
+    game->crash_frames = 0;
     game->score = 0;
     game->wave = 1;
     game->game_time = create_timer();
@@ -837,7 +1032,7 @@ void setup_game(game_data *game)
     game->head_start = start_seconds;
     game->fight = start_fight;
     game->crowned = false;
-    setup_aliens(game->aliens, game->head_start);
+    setup_aliens(game->aliens, players > 1 ? COOP_WAVE_ALIENS : WAVE_ALIENS, game->head_start);
     for (i = shooter; i <= splitter; i++)
     {
         game->introduced[i] = game->head_start > kind_time(i) + 5;
@@ -847,11 +1042,19 @@ void setup_game(game_data *game)
     {
         game->splinters[i].active = false;
     }
-    random_item(&game->items);
-    setup_bomb(&game->bomb);
-    setup_boss(&game->boss);
-    setup_boss(&game->partner);
-    setup_player(&game->player);
+    for (i = 0; i < PLAYERS; i++)
+    {
+        game->items[i].item_timer = 0;
+        reset_item(&game->items[i]);
+        setup_bomb(&game->bombs[i]);
+        setup_player(&game->players[i], i, players);
+    }
+    if (players > 1)
+    {
+        game->items[1].spawn_time = ITEM_GAP / 2; //so that they take turns instead of coming in pairs
+    }
+    setup_boss(&game->boss, game);
+    setup_boss(&game->partner, game);
    
 }
 
@@ -1000,54 +1203,65 @@ void fire_bomb(bomb_data *bomb, player_data *player)
     }
 }
 
-void handle_input(player_data *player, bomb_data *bomb, bool can_shoot)
+void kill_player(player_data *player)
+//kill the player if they are hit and have no shield up. What's left of their ship floats off.
 {
-//if the mouse is on the screen, set the player position to the mouse, otherwise limit it to the edge of the screen. Without this, that player can
-//hide half of their ship off the screen to dodge bullets    
+    float direction = rnd_upto(360) * DEGREES_TO_RADIANS;
+
+    play_sound_effect_named("explosion");
+    player->alive = false;
+    player->has_revive = false;
+    player->wreck_x = player->x + bitmap_width(player->bmp)/2;
+    player->wreck_y = player->y + bitmap_height(player->bmp)/2;
+    player->wreck_dx = cos(direction) * WRECK_SPEED;
+    player->wreck_dy = sin(direction) * WRECK_SPEED;
+    player->wreck_angle = 0;
+    player->down_frames = 0;
+}
+
+void read_controls(controls *c)
+//what is the player at this computer doing?
+{
+    static bool fire_key_held = false; //was the fire key already down last frame?
+    static bool bomb_key_held = false; //and the bomb key?
     bool fire_key, bomb_key;
 
     process_events();
 
-    if( (mouse_x() < (screen_width()- bitmap_width(player->bmp)/2) ) && (mouse_x() > (bitmap_width(player->bmp)/2)) )
-    {	
-    	player->x = mouse_x() - bitmap_width(player->bmp)/2;
-    }
-    else if( mouse_x() > screen_width() - bitmap_width(player->bmp))
-	{
-    	player->x = (screen_width() - bitmap_width(player->bmp)); 
-    }
-    else if( mouse_x() < bitmap_width(player->bmp))
-    {
-    	player->x = 0;
-    }
-
-    if( (mouse_y() < (screen_height() - bitmap_height(player->bmp)/2) ) && (mouse_y() > (bitmap_height(player->bmp)/2)) )
-    {
-    	player->y = mouse_y() - bitmap_height(player->bmp)/2;
-    }
-    else if( mouse_y() > screen_height() - bitmap_height(player->bmp))
-    {
-    	player->y = (screen_height() - bitmap_height(player->bmp)); 
-    }
-    else if( mouse_y() < bitmap_height(player->bmp) )
-    {
-    	player->y = 0;
-    }
-    //below is a keyboard alternative:
-    //if (key_down(VK_LEFT))
-    //    player->x -= SPEED;
-    //if (key_down(VK_RIGHT))
-    //    player->x += SPEED;
-    //if (key_down(VK_UP))
-    //    player->y -= SPEED;
-    //if (key_down(VK_DOWN))
-    //    player->y += SPEED;
-    
     //left click or space fires, and right click, control or command sets off a bomb. Holding a key down only counts once.
     fire_key = key_down(VK_SPACE);
     bomb_key = key_down(VK_LCTRL) || key_down(VK_RCTRL) || key_down(VK_LMETA) || key_down(VK_RMETA);
 
-    player->fire_pressed = mouse_clicked(LEFT_BUTTON) || (fire_key && !player->fire_key_held);
+    c->mouse_x = round(mouse_x());
+    c->mouse_y = round(mouse_y());
+    c->fire_held = mouse_down(LEFT_BUTTON) || fire_key;
+    c->fire_pressed = mouse_clicked(LEFT_BUTTON) || (fire_key && !fire_key_held);
+    c->bomb_pressed = mouse_clicked(RIGHT_BUTTON) || (bomb_key && !bomb_key_held);
+    c->frame = 0;
+
+    fire_key_held = fire_key;
+    bomb_key_held = bomb_key;
+
+    if( ( key_down(VK_RALT) || key_down(VK_LALT) ) && key_down(VK_RETURN) )
+    //allow toggle of full screen with ALT + ENTER
+    {
+        toggle_full_screen();
+    }
+}
+
+int keep_between(int low, int value, int high)
+{
+    return value < low ? low : value > high ? high : value;
+}
+
+void control_ship(player_data *player, bomb_data *bomb, const controls *c, bool can_shoot)
+{
+    //the ship goes to the mouse, but always stays on the screen. Without this, that player can
+    //hide half of their ship off the screen to dodge bullets
+    player->x = keep_between(0, c->mouse_x - bitmap_width(player->bmp)/2, screen_width() - bitmap_width(player->bmp));
+    player->y = keep_between(0, c->mouse_y - bitmap_height(player->bmp)/2, screen_height() - bitmap_height(player->bmp));
+    player->seen_frame = c->frame;
+    player->fire_pressed = c->fire_pressed;
 
     if (player->fire_cooldown > 0)
     {
@@ -1057,7 +1271,7 @@ void handle_input(player_data *player, bomb_data *bomb, bool can_shoot)
     if (!can_shoot || player->fire_blocked)
     {
         //no shooting while there's a power-up to choose, or with the press that picked it
-        if (!fire_key && !mouse_down(LEFT_BUTTON))
+        if (!c->fire_held)
         {
             player->fire_blocked = false;
         }
@@ -1065,7 +1279,7 @@ void handle_input(player_data *player, bomb_data *bomb, bool can_shoot)
     else if (player->powers[rapid_fire])
     {
         //keeps firing for as long as the button or key is held
-        if ((mouse_down(LEFT_BUTTON) || mouse_clicked(LEFT_BUTTON) || fire_key) && player->fire_cooldown == 0)
+        if ((c->fire_held || c->fire_pressed) && player->fire_cooldown == 0)
         {
             fire_player_bullet(player->player_bullet, player);
             player->fire_cooldown = RAPID_FIRE_FRAMES;
@@ -1076,40 +1290,107 @@ void handle_input(player_data *player, bomb_data *bomb, bool can_shoot)
         fire_player_bullet(player->player_bullet, player);
     }
 
-    if (can_shoot && (mouse_clicked(RIGHT_BUTTON) || (bomb_key && !player->bomb_key_held)))
+    if (can_shoot && c->bomb_pressed)
     {
         fire_bomb(bomb, player);
     }
+}
 
-    player->fire_key_held = fire_key;
-    player->bomb_key_held = bomb_key;
+void handle_input(game_data *game)
+{
+    controls c;
+    bool can_shoot = game->boss.state != boss_reward;
+    player_data *joined = &game->players[1];
 
-    if( ( key_down(VK_RALT) || key_down(VK_LALT) ) && key_down(VK_RETURN) )
-    //allow toggle of full screen with ALT + ENTER
+    read_controls(&c);
+    if (game->players[0].alive)
     {
-        toggle_full_screen();
+        control_ship(&game->players[0], &game->bombs[0], &c, can_shoot);
     }
-    
+
+    if (game->player_count > 1)
+    {
+        if (!coop_read_controls(&c))
+        {
+            if (joined->alive)
+            {
+                kill_player(joined); //they've lost their connection
+            }
+            joined->here = false;
+        }
+        else
+        {
+            joined->here = true; //if they had gone and come back, they start off as a wreck
+            if (joined->alive)
+            {
+                control_ship(joined, &game->bombs[1], &c, can_shoot);
+            }
+        }
+    }
 }
 
 
-void draw_player(player_data player)
-//render the player and any active bullets
+void draw_centred(bitmap bmp, float x, float y)
+{
+    draw_bitmap(bmp, x - bitmap_width(bmp)/2, y - bitmap_height(bmp)/2);
+}
+
+void draw_text_centred(const char *text, color text_color, int size, float x, float y)
+//every character in this font is half as wide as the font size
+{
+    draw_text(text, text_color, load_font("retro.ttf", size), x - strlen(text) * size / 4.0, y);
+}
+
+bitmap wreck_bitmap(const player_data *player)
+//what's left of their ship, turned as far as it has spun. Each angle is only made once
+{
+    static bitmap turned[PLAYERS][WRECK_ANGLES];
+    int angle = (int) round(player->wreck_angle * WRECK_ANGLES / 360) % WRECK_ANGLES;
+
+    if (angle < 0)
+    {
+        angle += WRECK_ANGLES;
+    }
+    if (!turned[player->number][angle])
+    {
+        turned[player->number][angle] = rotate_scale_bitmap(bitmap_named(player->number == 0 ? "wreck" : "wreck2"), angle * 360.0 / WRECK_ANGLES, 1);
+    }
+    return turned[player->number][angle];
+}
+
+void draw_wreck(const player_data *player, bool glowing)
+//glowing is for when the other player has a revive, so this is what they have to touch
+{
+    if (glowing && (int) (player->wreck_angle / 12) % 3 != 0)
+    {
+        draw_centred(bitmap_named("wreck_glow"), player->wreck_x, player->wreck_y);
+    }
+    draw_centred(wreck_bitmap(player), player->wreck_x, player->wreck_y);
+}
+
+void draw_player(const player_data *player, bool own)
+//render the player and any active bullets. own is for whoever is going to see it
 {
     int i;
+    const bullet *shot;
 
-    if (player.shield > 0)
+    if (player->alive)
     {
-        draw_bitmap_named("shield", player.x - 18, player.y - 10);
+        coop_own_ship(own, player->x, player->y);
+        if (player->shield > 0 || (player->safe_frames / 8) % 2 == 1) //it blinks when nothing can hurt them
+        {
+            draw_bitmap_named("shield", player->x - 18, player->y - 10);
+        }
+        draw_bitmap(player->bmp, player->x, player->y);
+        coop_own_ship(false, 0, 0);
     }
-
-    draw_bitmap(player.bmp, player.x, player.y);
 
     for (i = 0; i < MAX_BULLETS; i++)
     {
-        if (player.player_bullet[i].active)
+        shot = &player->player_bullet[i];
+        if (shot->active)
         {
-            draw_bitmap(has_bounced(&player.player_bullet[i]) ? bitmap_named("bouncedbullet") : player.player_bullet[i].bmp, player.player_bullet[i].x, player.player_bullet[i].y); //red, because it hurts now
+            draw_bitmap(has_bounced(shot) ? bitmap_named("bouncedbullet") : shot->bmp, shot->x, shot->y); //red, because it hurts now
         }
     }
 }
@@ -1126,6 +1407,11 @@ void draw_items(item_data item)
         if (item.kind == bomb && (timer_ticks(item.item_timer)/250) % 2 == 0)
         {
             draw_bitmap_named("bomb_lit", item.x, item.y);
+        }
+        //and a revive beats like a heart
+        if (item.kind == revive && (timer_ticks(item.item_timer) % 900 < 130 || (timer_ticks(item.item_timer) % 900 > 230 && timer_ticks(item.item_timer) % 900 < 360)))
+        {
+            draw_bitmap_named("revive_lit", item.x, item.y);
         }
     }
 
@@ -1192,17 +1478,6 @@ bitmap boss_blades(const boss_data *boss)
     return boss->blades[frame];
 }
 
-void draw_centred(bitmap bmp, float x, float y)
-{
-    draw_bitmap(bmp, x - bitmap_width(bmp)/2, y - bitmap_height(bmp)/2);
-}
-
-void draw_text_centred(const char *text, color text_color, int size, float x, float y)
-//every character in this font is half as wide as the font size
-{
-    draw_text(text, text_color, load_font("retro.ttf", size), x - strlen(text) * size / 4.0, y);
-}
-
 bitmap power_bitmap(power_kind kind)
 {
     switch (kind)
@@ -1237,24 +1512,30 @@ const char *power_effect(power_kind kind)
     }
 }
 
-void draw_choices(const boss_data *boss)
+void draw_choices(const boss_data *boss, int viewer)
 //render the power-ups to choose from, bobbing gently, with what they do. The one the player is on is bigger.
 {
     static bitmap big[bomb_factory + 1]; //only made once
     int i;
+    int count = boss->chosen[viewer] ? 0 : boss->choice_count[viewer];
     char points[12];
 
     sprintf(points, "+%d", boss->reward);
-    draw_text_centred(boss->frames < 90 || boss->choice_count == 0 ? points : "CHOOSE ONE", ColorYellow, 60, screen_width()/2, 110);
-    if (boss->frames > POWER_FLY_FRAMES && boss->choice_count > 0)
+    draw_text_centred(boss->frames < 90 || count == 0 ? points : "CHOOSE ONE", ColorYellow, 60, screen_width()/2, 110);
+    if (boss->frames > POWER_FLY_FRAMES && count > 0)
     {
         draw_text_centred("Fly onto one and press Space", ColorWhite, 20, screen_width()/2, 185);
     }
-
-    for (i = 0; i < boss->choice_count; i++)
+    if (boss->picked[viewer] != no_power && boss->chosen[viewer])
     {
-        const power_up *choice = &boss->choices[i];
-        bool hovered = i == boss->hovered;
+        draw_text_centred(power_name(boss->picked[viewer]), ColorYellow, 40, screen_width()/2, 200);
+        draw_text_centred("Waiting for your mate to choose", ColorWhite, 20, screen_width()/2, 255);
+    }
+
+    for (i = 0; i < count; i++)
+    {
+        const power_up *choice = &boss->choices[viewer][i];
+        bool hovered = i == boss->hovered[viewer];
 
         if (!big[choice->kind])
         {
@@ -1379,7 +1660,7 @@ void draw_worm(const boss_data *boss)
         {
             core = "worm_core_hit";
         }
-        else if (worm->pieces[i].health <= WORM_PIECE_HEALTH/2)
+        else if (worm->pieces[i].health <= worm->piece_health/2)
         {
             core = "worm_core_hurt"; //nearly gone
         }
@@ -1512,8 +1793,8 @@ void draw_victory(const boss_data *boss)
     }
 }
 
-void draw_boss(const boss_data *boss, const player_data *player, int bar_y)
-//render the boss, its shots and its health. bar_y is how far down the screen its health bar goes
+void draw_boss(const boss_data *boss, const player_data *target, int viewer, int bar_y)
+//render the boss, its shots and its health. target is who it's looking at, viewer is whose screen this is, and bar_y is how far down it the health bar goes
 {
     int i;
     bitmap shot = bitmap_named(boss->kind == queen_boss ? "queen_shot" : boss->kind == worm_boss ? "worm_shot" : "boss_shot");
@@ -1535,7 +1816,7 @@ void draw_boss(const boss_data *boss, const player_data *player, int bar_y)
         }
         else
         {
-            draw_choices(boss);
+            draw_choices(boss, viewer);
         }
     }
     else if (boss_is_here(boss) && boss->state != boss_gone)
@@ -1550,7 +1831,7 @@ void draw_boss(const boss_data *boss, const player_data *player, int bar_y)
         }
         else
         {
-            draw_eye_boss(boss, player);
+            draw_eye_boss(boss, target);
         }
 
         if (boss->state == boss_dying && boss->kind == queen_boss)
@@ -1583,7 +1864,7 @@ void draw_boss(const boss_data *boss, const player_data *player, int bar_y)
     }
     else if (boss->state == boss_beaten && boss->frames < 120)
     {
-        draw_text_centred(power_name(boss->picked), ColorYellow, 60, screen_width()/2, 130);
+        draw_text_centred(power_name(boss->picked[viewer]), ColorYellow, 60, screen_width()/2, 130);
     }
 
     for (i = 0; i < MAX_BLASTS; i++)
@@ -1657,10 +1938,38 @@ void draw_aliens(alien_data alien)
     }
 }
 
-void draw_game(const game_data *game)
-//the the main game, including the background, score and stats
+void draw_coop_messages(const game_data *game, const player_data *me)
+//what each of two players needs to know about the other
+{
+    const player_data *mate = mate_of(game, me);
+    int y = 62;
+
+    if (!me->alive)
+    {
+        draw_text_centred("YOU'RE DOWN", ColorRed, 48, screen_width()/2, y);
+        draw_text_centred(mate->has_revive ? "Your mate has a revive! Now they have to touch your wreck" : "Your mate has to find a revive, then touch your wreck", ColorWhite, 20, screen_width()/2, y + 54);
+    }
+    else if (!mate->alive && me->has_revive)
+    {
+        draw_text_centred("TOUCH THE WRECK", ColorWhite, 32, screen_width()/2, y);
+    }
+    else if (!mate->alive && mate->here && mate->down_frames < MESSAGE_FRAMES) //the page says so if they've dropped out
+    {
+        draw_text_centred("YOUR MATE'S DOWN", ColorWhite, 32, screen_width()/2, y);
+        draw_text_centred("Look for a revive", ColorWhite, 20, screen_width()/2, y + 36);
+    }
+    else if (game->frame < 240)
+    {
+        draw_text_centred(me->number == 0 ? "You're the silver ship" : "You're the gold ship", me->number == 0 ? ColorWhite : ColorYellow, 32, screen_width()/2, 230);
+    }
+}
+
+void draw_game(const game_data *game, int viewer)
+//the the main game, including the background, score and stats. viewer is which player's screen it's for
 {
     int i;
+    const player_data *me = &game->players[viewer];
+    const player_data *other;
 
     char strscore[12];
     char strtime[20];
@@ -1676,9 +1985,24 @@ void draw_game(const game_data *game)
     clear_screen_to(ColorBlack);
     draw_backdrop("background");
 
-    draw_bomb (game->bomb);
-    draw_player (game->player);
-    draw_items (game->items);
+    for (i = 0; i < game->player_count; i++)
+    {
+        other = &game->players[i];
+        draw_bomb (game->bombs[i]);
+        if (!other->alive && other->here && game->player_count > 1)
+        {
+            draw_wreck(other, mate_of(game, other)->has_revive);
+        }
+    }
+    for (i = 0; i < game->player_count; i++) //the viewer's own ship goes on top
+    {
+        other = &game->players[(viewer + 1 + i) % game->player_count];
+        draw_player(other, other == me && game->player_count > 1);
+    }
+    for (i = 0; i < game->player_count; i++)
+    {
+        draw_items (game->items[i]);
+    }
     
     for (i = 0; i < MAX_ALIENS; i++)
     {    
@@ -1687,15 +2011,23 @@ void draw_game(const game_data *game)
 
     draw_splinters(game->splinters);
 
-    draw_boss(&game->partner, &game->player, 28);
-    draw_boss(&game->boss, &game->player, 8);
+    draw_boss(&game->partner, boss_target(game, &game->partner), viewer, 28);
+    draw_boss(&game->boss, boss_target(game, &game->boss), viewer, 8);
 
     draw_text("Score: ",  ColorYellow, load_font("retro.ttf", 24), 0, 0);
     draw_text(strscore, ColorYellow, load_font("retro.ttf", 24), 90, 0);
     
-    draw_count("small_shield", game->player.shield, auto_shield, game->player.shield_frames > 0 ? AUTO_SHIELD_FRAMES - game->player.shield_frames : 0, &game->player, 474);
-    draw_count("ammo", game->player.ammo, rapid_fire, 0, &game->player, 512);
-    draw_count(game->player.bombs > 0 ? "bomb_lit" : "bomb", game->player.bombs, bomb_factory, game->player.bomb_frames > 0 ? BOMB_FACTORY_FRAMES - game->player.bomb_frames : 0, &game->player, 550); //its light is on when there's one ready to fire
+    draw_count("small_shield", me->shield, auto_shield, me->shield_frames > 0 ? AUTO_SHIELD_FRAMES - me->shield_frames : 0, me, 474);
+    draw_count("ammo", me->ammo, rapid_fire, 0, me, 512);
+    draw_count(me->bombs > 0 ? "bomb_lit" : "bomb", me->bombs, bomb_factory, me->bomb_frames > 0 ? BOMB_FACTORY_FRAMES - me->bomb_frames : 0, me, 550); //its light is on when there's one ready to fire
+    if (me->has_revive)
+    {
+        draw_bitmap_named((game->frame / 12) % 2 == 0 ? "revive_lit" : "revive", 5, 436);
+    }
+    if (game->player_count > 1)
+    {
+        draw_coop_messages(game, me);
+    }
     if (game->crowned)
     {
         draw_bitmap_named("crown", 98 + strlen(strscore) * 12, 0);
@@ -1705,9 +2037,6 @@ void draw_game(const game_data *game)
     draw_text(strtime, ColorYellow, load_font("retro.ttf", 24), screen_width() - 102, 550);
     draw_text("Wave: ",  ColorYellow, load_font("retro.ttf", 24), screen_width() - 186, 570);
     draw_text(strwave, ColorYellow, load_font("retro.ttf", 24), screen_width() - 102, 570);
-
- 
-    refresh_screen();
 }
 
 
@@ -1746,20 +2075,6 @@ void kill_alien(alien_data *alien)
     reset_timer(alien->alien_timer);
     alien->spawn_time = rnd_upto(11) + 5; //dead aliens respawn between 5 and 15 seconds after being destroyed
 }
-
-void kill_player(player_data *player)
-//kill the player if they are hit and have no shield up
-{
-    //the game waits here until the explosion sound has finished
-    play_sound_effect_named("explosion");
-    do
-    {
-        delay(1000);
-    } while (sound_effect_playing(sound_effect_named("explosion") ) );
-
-    player->alive = false;
-}
-
 
 void update_player(player_data *player)
 //Update any active bullets in the array fired by the player
@@ -1910,36 +2225,59 @@ void update_stalker(alien_data *stalker, const player_data *player, int wave)
 
 }
 
-void choose_thief_target(alien_data *alien, const player_data *player)
+void choose_thief_target(alien_data *alien, const game_data *game)
 //anywhere on the screen, as long as it's a decent way from where it is now. It's after pickups, not a fight, so it stays clear of the player.
 {
     int tries = 0;
+    const player_data *player;
 
     do
     {
         alien->target_x = rnd_upto(screen_width() - bitmap_width(alien->bmp));
         alien->target_y = rnd_upto(screen_height() - bitmap_height(alien->bmp));
+        player = nearest_player(game, alien->target_x + 42, alien->target_y + 42);
         tries ++;
     } while (tries < 10 && (hypot(alien->target_x - alien->x, alien->target_y - alien->y) < 200 || hypot(alien->target_x - player->x, alien->target_y - player->y) < 180));
 }
 
-void update_thief(alien_data *alien, const player_data *player, item_data *item, int wave)
+item_data *thief_wants(game_data *game, const alien_data *alien)
+//the closest pickup that has been out for long enough, if there is one
+{
+    int i;
+    float distance;
+    float best = 1000000;
+    item_data *result = 0;
+
+    for (i = 0; i < game->player_count; i++)
+    {
+        distance = hypot(game->items[i].x - alien->x, game->items[i].y - alien->y);
+        if (game->items[i].active && timer_ticks(game->items[i].item_timer) > THIEF_WAIT && distance < best)
+        {
+            best = distance;
+            result = &game->items[i];
+        }
+    }
+    return result;
+}
+
+void update_thief(alien_data *alien, game_data *game)
 //it floats all over the screen until there's a pickup, then races the player to it and carries it off.
 //Whatever it gets is gone for good, even if it's shot on the way out.
 {
     float across, down, distance;
-    float speed = THIEF_SPEED * alien_speed(wave);
+    float speed = THIEF_SPEED * alien_speed(game->wave);
+    item_data *item = thief_wants(game, alien);
 
     if (!alien->alive)
     {
-        if (ready_to_spawn(alien, wave))
+        if (ready_to_spawn(alien, game->wave))
         {
             alien->alive = true;
             alien->carrying = false;
             alien->frames = 0;
             alien->x = rnd_upto(screen_width() - bitmap_width(alien->bmp));
             alien->y = -bitmap_height(alien->bmp);
-            choose_thief_target(alien, player);
+            choose_thief_target(alien, game);
             reset_timer(alien->alien_timer);
         }
         return;
@@ -1955,7 +2293,7 @@ void update_thief(alien_data *alien, const player_data *player, item_data *item,
             kill_alien(alien);
         }
     }
-    else if (item->active && timer_ticks(item->item_timer) > THIEF_WAIT)
+    else if (item)
     {
         //its pincers are at the bottom of the picture
         across = item->x + bitmap_width(item->bmp)/2 - (alien->x + bitmap_width(alien->bmp)/2);
@@ -1965,7 +2303,7 @@ void update_thief(alien_data *alien, const player_data *player, item_data *item,
         {
             alien->carrying = true;
             alien->loot = item->kind;
-            random_item(item);
+            reset_item(item);
             play_sound_effect_named("steal");
         }
         else
@@ -1981,7 +2319,7 @@ void update_thief(alien_data *alien, const player_data *player, item_data *item,
         distance = hypot(across, down);
         if (distance < 12)
         {
-            choose_thief_target(alien, player);
+            choose_thief_target(alien, game);
         }
         else
         {
@@ -2049,16 +2387,17 @@ void split(const alien_data *alien, splinter splinters[])
     }
 }
 
-void update_splinters(splinter splinters[], const player_data *player, int wave)
-//they turn to face the player as they drift apart, then go straight for where the player was. They don't turn again after that.
+void update_splinters(game_data *game)
+//they turn to face the closest player as they drift apart, then go straight for where the player was. They don't turn again after that.
 {
     int i;
     float aim, turn;
     splinter *piece;
+    const player_data *player;
 
     for (i = 0; i < MAX_SPLINTERS; i++)
     {
-        piece = &splinters[i];
+        piece = &game->splinters[i];
         if (!piece->active)
         {
             continue;
@@ -2066,6 +2405,7 @@ void update_splinters(splinter splinters[], const player_data *player, int wave)
 
         if (piece->turn_frames > 0)
         {
+            player = nearest_player(game, piece->x, piece->y);
             aim = atan2(player->y + bitmap_height(player->bmp)/2 - piece->y, player->x + bitmap_width(player->bmp)/2 - piece->x) / DEGREES_TO_RADIANS;
             turn = fmod(aim - piece->heading, 360); //whichever way is shorter
             if (turn > 180) turn -= 360;
@@ -2076,8 +2416,8 @@ void update_splinters(splinter splinters[], const player_data *player, int wave)
             piece->turn_frames --;
             if (piece->turn_frames == 0)
             {
-                piece->dx = cos(piece->heading * DEGREES_TO_RADIANS) * SPLINTER_SPEED * alien_speed(wave);
-                piece->dy = sin(piece->heading * DEGREES_TO_RADIANS) * SPLINTER_SPEED * alien_speed(wave);
+                piece->dx = cos(piece->heading * DEGREES_TO_RADIANS) * SPLINTER_SPEED * alien_speed(game->wave);
+                piece->dy = sin(piece->heading * DEGREES_TO_RADIANS) * SPLINTER_SPEED * alien_speed(game->wave);
             }
         }
 
@@ -2127,7 +2467,7 @@ alien_kind choose_alien_kind(game_data *game)
         if (game->aliens[i].alive) alive[game->aliens[i].kind] ++;
     }
 
-    if (game->introduced[thief] && game->thief_frames == 0 && alive[thief] < (game->wave >= THIRD_THIEF_WAVE ? 3 : 2))
+    if (game->introduced[thief] && game->thief_frames == 0 && alive[thief] < (game->wave >= THIRD_THIEF_WAVE ? 3 : 2) + game->player_count - 1)
     {
         game->thief_frames = THIEF_GAP;
         return thief;
@@ -2169,19 +2509,19 @@ void start_boss_fight(game_data *game)
     switch (game->fight)
     {
         case eye_fight:
-            setup_eye(&game->boss);
+            setup_eye(&game->boss, game);
         break;
         case worm_fight:
-            setup_worm(&game->boss);
+            setup_worm(&game->boss, game);
         break;
         case both_fight:
-            setup_eye(&game->boss);
-            setup_worm(&game->partner);
+            setup_eye(&game->boss, game);
+            setup_worm(&game->partner, game);
             game->partner.state = boss_warning;
             game->partner.frames = 0;
         break;
         default:
-            setup_queen(&game->boss);
+            setup_queen(&game->boss, game);
         break;
     }
 
@@ -2217,36 +2557,50 @@ void end_boss_fight(game_data *game)
 }
 
 void drop_power_ups(game_data *game)
-//the boss is dead: hand out the points and a shield, and let the power-ups the player doesn't have yet float out of it. Everything else waits for them to choose.
+//the boss is dead: hand out the points and a shield, and let the power-ups each player doesn't have yet float out of it. Everything else waits for them to choose.
 {
-    int kind;
+    int i, kind;
     boss_data *boss = &game->boss;
+    power_up *choice;
 
     boss->state = boss_reward;
     boss->frames = 0;
-    boss->choice_count = 0;
-    boss->hovered = -1;
-    boss->picked = no_power;
+    boss->choice_frames = 0;
     game->score += boss->reward;
-    game->player.shield += 1;
     play_sound_effect_named("shield_active");
+
+    for (i = 0; i < game->player_count; i++)
+    {
+        boss->choice_count[i] = 0;
+        boss->hovered[i] = -1;
+        boss->picked[i] = no_power;
+        boss->chosen[i] = false;
+        if (game->players[i].alive)
+        {
+            game->players[i].shield += 1;
+        }
+
+        for (kind = rapid_fire; kind <= bomb_factory && boss->kind != queen_boss; kind++)
+        {
+            if (!game->players[i].powers[kind])
+            {
+                choice = &boss->choices[i][boss->choice_count[i]];
+                choice->kind = (power_kind) kind;
+                choice->x = boss->x;
+                choice->y = boss->y;
+                boss->choice_count[i] ++;
+            }
+        }
+        if (boss->choice_count[i] == 0)
+        {
+            boss->chosen[i] = true; //they already have them all, so there's nothing to wait for
+        }
+    }
 
     if (boss->kind == queen_boss)
     {
         game->crowned = true;
         play_sound_effect_named("victory");
-        return;
-    }
-
-    for (kind = rapid_fire; kind <= bomb_factory; kind++)
-    {
-        if (!game->player.powers[kind])
-        {
-            boss->choices[boss->choice_count].kind = (power_kind) kind;
-            boss->choices[boss->choice_count].x = boss->x;
-            boss->choices[boss->choice_count].y = boss->y;
-            boss->choice_count ++;
-        }
     }
 }
 
@@ -2272,65 +2626,98 @@ int ammo_drop(const player_data *player)
     return any_power(player) ? AMMO_DROP * 2 : AMMO_DROP;
 }
 
-void take_power_up(game_data *game, power_kind kind)
-//the player keeps this one until they die, and gets some use out of it straight away. Then the normal aliens come back.
+void take_power_up(game_data *game, player_data *player, power_kind kind)
+//the player keeps this one until the game's over, and gets some use out of it straight away.
 {
-    game->player.powers[kind] = true;
-    game->player.fire_blocked = true;
-    game->boss.picked = kind;
+    player->powers[kind] = true;
+    player->fire_blocked = true;
+    game->boss.picked[player->number] = kind;
+    game->boss.chosen[player->number] = true;
+
+    if (!player->alive) //their mate beat the boss without them. They still get it, but it only starts working once they're back
+    {
+        return;
+    }
 
     switch (kind)
     {
         case rapid_fire:
-            game->player.ammo += RAPID_FIRE_AMMO_DROP;
+            player->ammo += RAPID_FIRE_AMMO_DROP;
         break;
         case auto_shield:
-            game->player.shield += 1;
+            player->shield += 1;
         break;
         case bomb_factory:
-            game->player.bombs += bomb_drop(&game->player);
+            player->bombs += bomb_drop(player);
         break;
         default:
         break;
     }
 
     play_sound_effect_named("laser_recharge");
-    end_boss_fight(game);
 }
 
 void update_choices(game_data *game)
-//move the power-ups into place, then let the player take the one they're on by pressing fire
+//move the power-ups into place, then let each player take the one they're on by pressing fire. Then the normal aliens come back.
 {
-    int i;
+    int i, n;
     bitmap bmp;
     power_up *choice;
+    player_data *player;
+    boss_data *boss = &game->boss;
+    bool had_choices = false;
+    bool anyone_chosen = false;
+    bool all_chosen = true;
 
-    game->boss.hovered = -1;
-
-    for (i = 0; i < game->boss.choice_count; i++)
+    for (n = 0; n < game->player_count; n++)
     {
-        choice = &game->boss.choices[i];
-        bmp = power_bitmap(choice->kind);
+        if (boss->choice_count[n] > 0) had_choices = true;
+        if (boss->choice_count[n] > 0 && boss->chosen[n]) anyone_chosen = true;
+    }
+    if (anyone_chosen)
+    {
+        boss->choice_frames ++;
+    }
 
-        choice->x += (screen_width()/2 + (i - (game->boss.choice_count - 1) / 2.0) * 220 - choice->x) * 0.12;
-        choice->y += (280 - choice->y) * 0.12;
+    for (n = 0; n < game->player_count; n++)
+    {
+        player = &game->players[n];
+        boss->hovered[n] = -1;
 
-        if (game->boss.frames > POWER_FLY_FRAMES && bitmap_collision(game->player.bmp, game->player.x, game->player.y, bmp, choice->x - bitmap_width(bmp)/2, choice->y - bitmap_height(bmp)/2))
+        for (i = 0; i < boss->choice_count[n]; i++)
         {
-            game->boss.hovered = i;
+            choice = &boss->choices[n][i];
+            bmp = power_bitmap(choice->kind);
+
+            choice->x += (screen_width()/2 + (i - (boss->choice_count[n] - 1) / 2.0) * 220 - choice->x) * 0.12;
+            choice->y += (280 - choice->y) * 0.12;
+
+            if (boss->frames > POWER_FLY_FRAMES && bitmap_collision(player->bmp, player->x, player->y, bmp, choice->x - bitmap_width(bmp)/2, choice->y - bitmap_height(bmp)/2))
+            {
+                boss->hovered[n] = i;
+            }
+        }
+
+        if (!boss->chosen[n])
+        {
+            if (player->alive && boss->hovered[n] >= 0 && player->fire_pressed)
+            {
+                take_power_up(game, player, boss->choices[n][boss->hovered[n]].kind);
+            }
+            else if (!player->alive || boss->choice_frames > CHOICE_FRAMES) //they can't choose, or they're taking forever
+            {
+                take_power_up(game, player, boss->choices[n][0].kind);
+            }
+        }
+        if (!boss->chosen[n])
+        {
+            all_chosen = false;
         }
     }
 
-    if (game->boss.choice_count == 0) //they already have them all, so there's nothing to wait for
+    if (all_chosen && (had_choices || boss->frames > (boss->kind == queen_boss ? VICTORY_FRAMES : 110)))
     {
-        if (game->boss.frames > (game->boss.kind == queen_boss ? VICTORY_FRAMES : 110))
-        {
-            end_boss_fight(game);
-        }
-    }
-    else if (game->boss.hovered >= 0 && game->player.fire_pressed)
-    {
-        take_power_up(game, game->boss.choices[game->boss.hovered].kind);
+        end_boss_fight(game);
     }
 }
 
@@ -2585,7 +2972,7 @@ void fire_queen_shots(boss_data *boss, const player_data *player)
     float aim = atan2(player->y + 44 - middle_y, player->x + 43 - boss->x) / DEGREES_TO_RADIANS;
     float gun_x, gun_y;
     int attack;
-    int rest = queen->health[QUEEN_HEART] < HEART_HEALTH/2 ? HEART_SHORT_REST : HEART_REST;
+    int rest = queen->health[QUEEN_HEART] < queen->heart_health/2 ? HEART_SHORT_REST : HEART_REST;
 
     switch (queen->stage)
     {
@@ -2731,7 +3118,7 @@ void hatch(game_data *game, float x, float y, alien_kind kind)
             alien->y = y - bitmap_height(alien->bmp)/2;
             alien->dx = round((rnd_upto(3) + 1) * speed);
             alien->dy = kind == charger ? round((rnd_upto(5) + 5) * speed) : kind == splitter ? round(2 * speed) : alien->dx;
-            choose_thief_target(alien, &game->player); //only a thief uses it
+            choose_thief_target(alien, game); //only a thief uses it
             resume_timer(alien->alien_timer);
             reset_timer(alien->alien_timer);
             play_sound_effect_named("hatch");
@@ -2764,7 +3151,7 @@ void update_hatching(game_data *game)
     if (queen->hatching < 0)
     {
         queen->hatch_frames --;
-        if (queen->hatch_frames <= 0 && out < MOST_HATCHED)
+        if (queen->hatch_frames <= 0 && out < MOST_HATCHED + (game->player_count - 1) * COOP_HATCHED)
         {
             i = rnd_upto(QUEEN_SACS);
             if (queen->stage == queen_heart)
@@ -2834,7 +3221,10 @@ void update_boss(boss_data *boss, const player_data *player)
     boss->frames ++;
     if (boss->hurt_frames > 0) boss->hurt_frames --;
     if (boss->rage_frames > 0) boss->rage_frames --;
-    if (boss->touch_frames > 0) boss->touch_frames --;
+    for (i = 0; i < PLAYERS; i++)
+    {
+        if (boss->touch_frames[i] > 0) boss->touch_frames[i] --;
+    }
 
     for (i = 0; i < MAX_BLASTS; i++)
     {
@@ -2924,6 +3314,7 @@ void update_aliens(alien_data *alien, game_data *game)
 //depending on what kind of alien is passed in, call the relevant procedure for that alien to update it.
 {
     int i;
+    const player_data *target = nearest_player(game, alien->x, alien->y);
 
     if (!alien->alive && ready_to_spawn(alien, game->wave)) //it's about to turn up, and it could be anything
     {
@@ -2941,13 +3332,13 @@ void update_aliens(alien_data *alien, game_data *game)
             update_charger(alien, game->wave);
         break;
         case stalker:
-            update_stalker(alien, &game->player, game->wave);
+            update_stalker(alien, target, game->wave);
         break;
         case thief:
-            update_thief(alien, &game->player, &game->items, game->wave);
+            update_thief(alien, game);
         break;
         case splitter:
-            update_splitter(alien, &game->player, game->wave);
+            update_splitter(alien, target, game->wave);
         break;
     }
 
@@ -2958,38 +3349,38 @@ void update_aliens(alien_data *alien, game_data *game)
     }
 }
 
-void spawn_boss_fight_item(item_data *item)
-//during the boss fight, most pickups are ammo, and they drift across below the boss where the player can reach them
+void place_boss_fight_item(item_data *item)
+//during the boss fight, pickups drift across below the boss where the player can reach them
 {
-    if (rnd_upto(4) > 0)
-    {
-        item->kind = ammo;
-        item->bmp = item_bitmap(ammo);
-    }
-    item->active = true;
     item->x = 100 + rnd_upto(screen_width() - 200);
     item->y = screen_height()/2 + 40 + rnd_upto(200);
     item->dx = item->x < screen_width()/2 ? 1 : -1;
     item->dy = 0;
-    reset_timer(item->item_timer);
 }
 
-void update_items(item_data *item, bool boss_fight, bool thieves)
+void update_items(item_data *item, const game_data *game)
 //If i decide to add more than 2 powerups, use case statement instead of if.
 {
+    bool boss_fight = boss_is_attacking(&game->boss) || boss_is_attacking(&game->partner);
+    int seconds = item->spawn_time;
+
+    if (boss_fight) seconds = BOSS_ITEM_TIME;
+    else if (game->introduced[thief]) seconds = game->player_count > 1 ? COOP_THIEF_ITEM_GAP : THIEF_ITEM_GAP;
+    else if (game->player_count > 1 && seconds > COOP_ITEM_GAP) seconds = COOP_ITEM_GAP;
 
     if(!item->active)
     {
-        if (boss_fight)
+        if (timer_ticks(item->item_timer)/1000 > seconds)
         {
-            if (timer_ticks(item->item_timer)/1000 > BOSS_ITEM_TIME)
-            {
-                spawn_boss_fight_item(item);
-            }
-        }
-        else if(timer_ticks(item->item_timer)/1000 > (thieves ? THIEF_ITEM_GAP : item->spawn_time))
-        {
+            item->kind = choose_item_kind(game, boss_fight);
             item->active = true;
+            item->bmp = item_bitmap(item->kind);
+            reset_timer(item->item_timer);
+            if (boss_fight)
+            {
+                place_boss_fight_item(item);
+                return;
+            }
             item->x = rnd_upto(screen_width());
             item->y = rnd_upto(screen_height());
             if( item->x < screen_width()/2 )
@@ -3011,8 +3402,6 @@ void update_items(item_data *item, bool boss_fight, bool thieves)
             {
                 item->dy = rnd_upto(4) * -1; //rand movement between 0 and -3
             }
-
-            reset_timer(item->item_timer);
         }
     }
     else
@@ -3021,7 +3410,7 @@ void update_items(item_data *item, bool boss_fight, bool thieves)
         item->y += item->dy;
         if( offscreen(item->bmp, item->x, item->y) )
         {
-            random_item(item);
+            reset_item(item);
         }
 
     }
@@ -3070,89 +3459,13 @@ bool bullet_hit_player(const player_data *player,  const bullet *alien_bullet)
 }
 
 
-void check_alien_collision(alien_data *alien, player_data *player, splinter splinters[], int *score, timer time)
-//
-// Check collisions between an alien, the player and bullets
-//
-{
-    int i;
-
-    if (alien_hit_player(alien, player) && alien->alive && !alien->leaving)
-    //only kill the player if the shield isn't active, otherwise just deactivate the shield.
-    {
-        if(player->shield > 0)
-        {
-            play_sound_effect_named("shield_impact");
-            player->shield --;
-        }
-        else
-        {
-            kill_player(player);
-            
-        }
-        alien->alive = false;
-    }
-
-   
-    for(i = 0; i < MAX_BULLETS; i++)
-    {
-        if(bullet_hit_alien(alien, &player->player_bullet[i]) && alien->alive)
-        {
-        	play_sound_effect_named("explosion");
-            if (alien->kind == splitter) split(alien, splinters);
-            kill_alien(alien);
-        	*score += 50;
-        	player->player_bullet[i].active = false;
-
-        }
-        
-        //only shooters fire, but the bullets can outlive the one that fired them
-        {
-            if(bullet_hit_player(player, &alien->alien_bullet[i]))
-             //only kill the player if the shield isn't active, otherwise just deactivate the shield.
-            {
-                if(player->shield > 0)
-                {
-                    play_sound_effect_named("shield_impact");
-                    player->shield --;
-                    *score += 50;
-                }
-            
-                else
-                {   
-                    kill_player(player);
-           
-                }
-            
-                alien->alien_bullet[i].active = false;
-            }        
-        }   
-    }
-}
-
-void check_bomb_collision(alien_data *alien, bomb_data *bomb, splinter splinters[], int *score)
-//
-// Check collisions between an alien and the bomb's shots. Each shot is used up by the alien it hits.
-//
-{
-    int i;
-
-    for (i = 0; i < MAX_BOMB_SHOTS; i++)
-    {
-        if (alien->alive && bullet_hit_alien(alien, &bomb->shots[i]))
-        {
-            play_sound_effect_named("explosion");
-            if (alien->kind == splitter) split(alien, splinters);
-            kill_alien(alien);
-            *score += 50;
-            bomb->shots[i].active = false;
-        }
-    }
-}
-
 void hurt_player(player_data *player)
 //only kill the player if the shield isn't active, otherwise just deactivate the shield.
 {
+    if (player->safe_frames > 0)
+    {
+        return;
+    }
     if (player->shield > 0)
     {
         play_sound_effect_named("shield_impact");
@@ -3164,18 +3477,175 @@ void hurt_player(player_data *player)
     }
 }
 
-void check_bounced_bullets(player_data *player)
-//the player's own bullets hurt them if they bounce back
+void check_alien_collision(game_data *game, int number, player_data *player)
+//
+// Check collisions between an alien, a player and bullets
+//
+{
+    int i;
+    alien_data *alien = &game->aliens[number];
+    const alien_data *shown = &seen_by(game, player)->aliens[number]; //where it was on this player's screen
+
+    if (player->alive && alien->alive && !alien->leaving && shown->alive && alien_hit_player(shown, player))
+    {
+        hurt_player(player);
+        alien->alive = false;
+    }
+
+    for(i = 0; i < MAX_BULLETS; i++)
+    {
+        if(alien->alive && bullet_hit_alien(alien, &player->player_bullet[i]))
+        {
+        	play_sound_effect_named("explosion");
+            if (alien->kind == splitter) split(alien, game->splinters);
+            kill_alien(alien);
+        	game->score += 50;
+        	player->player_bullet[i].active = false;
+
+        }
+        
+        //only shooters fire, but the bullets can outlive the one that fired them
+        if(player->alive && alien->alien_bullet[i].active && bullet_hit_player(player, &shown->alien_bullet[i]))
+        {
+            if(player->shield > 0)
+            {
+                game->score += 50;
+            }
+            hurt_player(player);
+            alien->alien_bullet[i].active = false;
+        }   
+    }
+}
+
+void check_bomb_collision(game_data *game, alien_data *alien, bomb_data *bomb)
+//
+// Check collisions between an alien and the bomb's shots. Each shot is used up by the alien it hits.
+//
 {
     int i;
 
-    for (i = 0; i < MAX_BULLETS; i++)
+    for (i = 0; i < MAX_BOMB_SHOTS; i++)
     {
-        if (has_bounced(&player->player_bullet[i]) && player->alive && bullet_hit_player(player, &player->player_bullet[i]))
+        if (alien->alive && bullet_hit_alien(alien, &bomb->shots[i]))
         {
-            player->player_bullet[i].active = false;
-            hurt_player(player);
+            play_sound_effect_named("explosion");
+            if (alien->kind == splitter) split(alien, game->splinters);
+            kill_alien(alien);
+            game->score += 50;
+            bomb->shots[i].active = false;
         }
+    }
+}
+
+void check_player_shots(game_data *game, player_data *player)
+//
+// A player's own bullets hurt them if they bounce back, and everything their mate fires hurts them too
+//
+{
+    int i, n;
+    bool own;
+    bullet *shot;
+    const game_data *seen = seen_by(game, player);
+
+    if (!player->alive || player->safe_frames > 0)
+    {
+        return;
+    }
+
+    for (n = 0; n < game->player_count; n++)
+    {
+        own = n == player->number;
+        for (i = 0; i < MAX_BULLETS; i++)
+        {
+            shot = &game->players[n].player_bullet[i];
+            if (player->alive && shot->active && (has_bounced(shot) || (!own && game->boss.state != boss_reward)) && bullet_hit_player(player, &seen->players[n].player_bullet[i]))
+            {
+                shot->active = false;
+                if (own || player->friendly_frames == 0)
+                {
+                    hurt_player(player);
+                    if (!own) player->friendly_frames = FRIENDLY_FRAMES;
+                }
+            }
+        }
+
+        for (i = 0; i < MAX_BOMB_SHOTS && !own; i++)
+        {
+            shot = &game->bombs[n].shots[i];
+            if (player->alive && shot->active && bullet_hit_player(player, &seen->bombs[n].shots[i]))
+            {
+                shot->active = false;
+                if (player->friendly_frames == 0) //one bomb only counts once
+                {
+                    hurt_player(player);
+                    player->friendly_frames = FRIENDLY_FRAMES;
+                }
+            }
+        }
+    }
+}
+
+void check_crash(game_data *game)
+//
+// If the players fly into each other, it hurts both of them
+//
+{
+    player_data *a = &game->players[0];
+    player_data *b = &game->players[1];
+
+    if (game->crash_frames > 0)
+    {
+        game->crash_frames --;
+    }
+    else if (a->alive && b->alive && a->safe_frames == 0 && b->safe_frames == 0 && game->boss.state != boss_reward
+        && bitmap_collision(a->bmp, a->x, a->y, b->bmp, b->x, b->y))
+    {
+        hurt_player(a);
+        hurt_player(b);
+        game->crash_frames = CRASH_FRAMES;
+    }
+}
+
+void update_wreck(player_data *player)
+//it drifts around the screen, bouncing off the edges, until someone brings it back
+{
+    player->wreck_x += player->wreck_dx;
+    player->wreck_y += player->wreck_dy;
+    player->wreck_angle += 1.2;
+    player->down_frames ++;
+    if ((player->wreck_x < 45 && player->wreck_dx < 0) || (player->wreck_x > screen_width() - 45 && player->wreck_dx > 0))
+    {
+        player->wreck_dx = -player->wreck_dx;
+    }
+    if ((player->wreck_y < 45 && player->wreck_dy < 0) || (player->wreck_y > screen_height() - 45 && player->wreck_dy > 0))
+    {
+        player->wreck_dy = -player->wreck_dy;
+    }
+}
+
+void check_revive(game_data *game, player_data *player)
+//
+// A player with a revive brings their mate back by touching the wreck. Their mate keeps their power-ups, but has to start collecting everything else again.
+//
+{
+    player_data *mate = &game->players[1 - player->number];
+    const player_data *shown = &seen_by(game, player)->players[mate->number];
+    bitmap wreck = wreck_bitmap(mate);
+
+    if (player->alive && player->has_revive && mate->here && !mate->alive
+        && bitmap_collision(player->bmp, player->x, player->y, wreck, shown->wreck_x - bitmap_width(wreck)/2, shown->wreck_y - bitmap_height(wreck)/2))
+    {
+        player->has_revive = false;
+        mate->alive = true;
+        mate->safe_frames = SAFE_FRAMES;
+        mate->shield = REVIVED_SHIELDS;
+        mate->shield_frames = 0;
+        mate->bombs = 0;
+        mate->bomb_frames = 0;
+        mate->ammo = ammo_drop(mate);
+        mate->x = round(mate->wreck_x) - bitmap_width(mate->bmp)/2; //only until they move
+        mate->y = round(mate->wreck_y) - bitmap_height(mate->bmp)/2;
+        play_sound_effect_named("revive");
     }
 }
 
@@ -3196,27 +3666,34 @@ bool shoot_splinter(splinter *piece, bitmap bmp, bullet shots[], int count)
     return false;
 }
 
-void check_splinter_collisions(splinter splinters[], player_data *player, bomb_data *bomb, int *score)
+void check_splinter_collisions(game_data *game)
 //
-// Check collisions between what's left of the splitters, the player and the player's shots
+// Check collisions between what's left of the splitters, the players and their shots
 //
 {
-    int i;
+    int i, n;
     bitmap bmp;
+    player_data *player;
+    const splinter *shown;
 
     for (i = 0; i < MAX_SPLINTERS; i++)
     {
-        if (splinters[i].active)
+        for (n = 0; n < game->player_count && game->splinters[i].active; n++)
         {
-            bmp = splinter_bitmap(&splinters[i]);
-            if (shoot_splinter(&splinters[i], bmp, player->player_bullet, MAX_BULLETS) || shoot_splinter(&splinters[i], bmp, bomb->shots, MAX_BOMB_SHOTS))
+            player = &game->players[n];
+            bmp = splinter_bitmap(&game->splinters[i]);
+            if (shoot_splinter(&game->splinters[i], bmp, player->player_bullet, MAX_BULLETS) || shoot_splinter(&game->splinters[i], bmp, game->bombs[n].shots, MAX_BOMB_SHOTS))
             {
                 play_sound_effect_named("explosion");
-                *score += 25;
+                game->score += 25;
+                break;
             }
-            else if (player->alive && bitmap_collision(bmp, splinters[i].x - bitmap_width(bmp)/2, splinters[i].y - bitmap_height(bmp)/2, player->bmp, player->x, player->y))
+
+            shown = &seen_by(game, player)->splinters[i];
+            bmp = splinter_bitmap(shown);
+            if (player->alive && shown->active && bitmap_collision(bmp, shown->x - bitmap_width(bmp)/2, shown->y - bitmap_height(bmp)/2, player->bmp, player->x, player->y))
             {
-                splinters[i].active = false;
+                game->splinters[i].active = false;
                 hurt_player(player);
             }
         }
@@ -3438,34 +3915,49 @@ void hit_queen(boss_data *boss, bullet shots[], int count, bool can_bounce)
     }
 }
 
-void check_boss_collision(boss_data *boss, player_data *player, bomb_data *bomb)
+bool boss_touches_player(const boss_data *boss, const player_data *player)
+{
+    int piece;
+
+    switch (boss->kind)
+    {
+        case worm_boss: return worm_touches(&boss->worm, player->bmp, player->x, player->y, &piece);
+        case queen_boss: return queen_touches(boss, player->bmp, player->x, player->y);
+        default: return boss_touches(boss, player->bmp, player->x, player->y);
+    }
+}
+
+void check_boss_collision(game_data *game, bool partner)
 //
-// Check collisions between the boss, its shots, the player and the player's shots
+// Check collisions between a boss, its shots, the players and their shots
 //
 {
-    int i, piece;
-    bool touching;
-    bitmap shot = bitmap_named("boss_shot"); //the worm's shots are the same size and shape
+    int i, n;
+    bitmap shot = bitmap_named("boss_shot"); //the others' shots are the same size and shape
+    boss_data *boss = partner ? &game->partner : &game->boss;
+    const boss_data *shown;
+    player_data *player;
 
     if (boss_is_attacking(boss))
     {
-        if (boss->kind == worm_boss)
+        for (n = 0; n < game->player_count; n++)
         {
-            hit_worm(boss, player->player_bullet, MAX_BULLETS, true);
-            hit_worm(boss, bomb->shots, MAX_BOMB_SHOTS, false);
-            touching = worm_touches(&boss->worm, player->bmp, player->x, player->y, &piece);
-        }
-        else if (boss->kind == queen_boss)
-        {
-            hit_queen(boss, player->player_bullet, MAX_BULLETS, true);
-            hit_queen(boss, bomb->shots, MAX_BOMB_SHOTS, false);
-            touching = queen_touches(boss, player->bmp, player->x, player->y);
-        }
-        else
-        {
-            hit_boss(boss, player->player_bullet, MAX_BULLETS);
-            hit_boss(boss, bomb->shots, MAX_BOMB_SHOTS);
-            touching = boss_touches(boss, player->bmp, player->x, player->y);
+            player = &game->players[n];
+            if (boss->kind == worm_boss)
+            {
+                hit_worm(boss, player->player_bullet, MAX_BULLETS, true);
+                hit_worm(boss, game->bombs[n].shots, MAX_BOMB_SHOTS, false);
+            }
+            else if (boss->kind == queen_boss)
+            {
+                hit_queen(boss, player->player_bullet, MAX_BULLETS, true);
+                hit_queen(boss, game->bombs[n].shots, MAX_BOMB_SHOTS, false);
+            }
+            else
+            {
+                hit_boss(boss, player->player_bullet, MAX_BULLETS);
+                hit_boss(boss, game->bombs[n].shots, MAX_BOMB_SHOTS);
+            }
         }
 
         if (boss->health <= 0)
@@ -3477,20 +3969,27 @@ void check_boss_collision(boss_data *boss, player_data *player, bomb_data *bomb)
                 boss->shots[i].active = false;
             }
         }
-        else if (boss->touch_frames == 0 && touching)
-        {
-            hurt_player(player);
-            boss->touch_frames = 60; //a second to get away before it hurts again
-        }
     }
 
-    for (i = 0; i < MAX_BOSS_SHOTS; i++)
+    for (n = 0; n < game->player_count; n++)
     {
-        if (player->alive && boss->shots[i].active
-            && bitmap_collision(player->bmp, player->x, player->y, shot, boss->shots[i].x - bitmap_width(shot)/2, boss->shots[i].y - bitmap_height(shot)/2))
+        player = &game->players[n];
+        shown = partner ? &seen_by(game, player)->partner : &seen_by(game, player)->boss; //where it was on this player's screen
+
+        if (player->alive && boss_is_attacking(boss) && boss_is_attacking(shown) && boss->touch_frames[n] == 0 && boss_touches_player(shown, player))
         {
-            boss->shots[i].active = false;
             hurt_player(player);
+            boss->touch_frames[n] = 60; //a second to get away before it hurts again
+        }
+
+        for (i = 0; i < MAX_BOSS_SHOTS; i++)
+        {
+            if (player->alive && boss->shots[i].active && shown->shots[i].active
+                && bitmap_collision(player->bmp, player->x, player->y, shot, shown->shots[i].x - bitmap_width(shot)/2, shown->shots[i].y - bitmap_height(shot)/2))
+            {
+                boss->shots[i].active = false;
+                hurt_player(player);
+            }
         }
     }
 }
@@ -3510,44 +4009,36 @@ bool item_hit_player(const player_data *player,  const item_data *item)
     return result;
 }
 
-void check_item_collision(item_data *item, player_data *player, int *score)
+void check_item_collision(game_data *game, int number, player_data *player)
 //
 // Check collisions between an item and a player
 //
 {
+    item_data *item = &game->items[number];
 
-    if (item_hit_player(player, item) && item->active)
+    if (player->alive && item->active && item_hit_player(player, &seen_by(game, player)->items[number]))
     {
         switch (item->kind)
         {
             case ammo: 
-            {
                 player->ammo += ammo_drop(player);
                 play_sound_effect_named("laser_recharge");
-                *score += 50;
-                random_item(item);
-
-            }
             break;
             case shield: 
-            {
                 player->shield += 1;
                 play_sound_effect_named("shield_active");
-                *score += 50;
-                random_item(item);
-            }
             break;
             case bomb:
-            {
                 player->bombs += bomb_drop(player);
                 play_sound_effect_named("laser_recharge");
-                *score += 50;
-                random_item(item);
-            }
+            break;
+            case revive:
+                player->has_revive = true;
+                play_sound_effect_named("shield_active");
             break;
         }
-            
-           
+        game->score += 50;
+        reset_item(item);
     }
 
 }
@@ -3555,16 +4046,24 @@ void check_item_collision(item_data *item, player_data *player, int *score)
 void update_game(game_data *game)
 //update all of the game data
 {
-    int i;
+    int i, n;
     int seconds = game_seconds(game);
+    player_data *player;
 
-    update_player(&game->player);
-    update_bomb(&game->bomb);
+    game->frame ++;
+    for (n = 0; n < game->player_count; n++)
+    {
+        update_player(&game->players[n]);
+        update_bomb(&game->bombs[n]);
+    }
 
     for (i = 0; i < MAX_ALIENS; i++)
     {
-        check_alien_collision(&game->aliens[i], &game->player, game->splinters, &game->score, game->game_time);
-        check_bomb_collision(&game->aliens[i], &game->bomb, game->splinters, &game->score);
+        for (n = 0; n < game->player_count; n++)
+        {
+            check_alien_collision(game, i, &game->players[n]);
+            check_bomb_collision(game, &game->aliens[i], &game->bombs[n]);
+        }
         if (!game->aliens[i].alive && !game->aliens[i].leaving && boss_is_here(&game->boss)) //one of the queen's, and it's dead, so it doesn't come back until she has gone
         {
             game->aliens[i].leaving = true;
@@ -3585,8 +4084,8 @@ void update_game(game_data *game)
     {
         game->thief_frames --;
     }
-    update_splinters(game->splinters, &game->player, game->wave);
-    check_splinter_collisions(game->splinters, &game->player, &game->bomb, &game->score);
+    update_splinters(game);
+    check_splinter_collisions(game);
 
     if (skip_first_boss && game->fight == 0 && seconds >= 1)
     {
@@ -3598,8 +4097,8 @@ void update_game(game_data *game)
         start_boss_fight(game);
     }
 
-    update_boss(&game->boss, &game->player);
-    update_boss(&game->partner, &game->player);
+    update_boss(&game->boss, boss_target(game, &game->boss));
+    update_boss(&game->partner, boss_target(game, &game->partner));
     if (game->boss.kind == queen_boss && game->boss.state == boss_fighting)
     {
         update_hatching(game);
@@ -3608,10 +4107,25 @@ void update_game(game_data *game)
     {
         kill_the_brood(game);
     }
-    check_boss_collision(&game->boss, &game->player, &game->bomb);
-    check_boss_collision(&game->partner, &game->player, &game->bomb);
+    check_boss_collision(game, false);
+    check_boss_collision(game, true);
 
-    check_bounced_bullets(&game->player);
+    for (n = 0; n < game->player_count; n++)
+    {
+        player = &game->players[n];
+        check_player_shots(game, player);
+        if (game->player_count > 1)
+        {
+            check_revive(game, player);
+            if (!player->alive) update_wreck(player);
+        }
+        if (player->safe_frames > 0) player->safe_frames --;
+        if (player->friendly_frames > 0) player->friendly_frames --;
+    }
+    if (game->player_count > 1)
+    {
+        check_crash(game);
+    }
 
     //the fight's over once everything that turned up for it is dead
     if (game->boss.state == boss_gone && (game->partner.state == boss_gone || !boss_is_here(&game->partner)))
@@ -3625,14 +4139,23 @@ void update_game(game_data *game)
         update_choices(game);
         reset_timer(game->score_timer); //no points for hanging around here
     }
-    update_powers(&game->player);
-
-    //nothing new drops while the player is choosing, for the same reason
-    if (game->boss.state != boss_reward || game->items.active)
+    for (n = 0; n < game->player_count; n++)
     {
-        update_items(&game->items, boss_is_attacking(&game->boss) || boss_is_attacking(&game->partner), game->introduced[thief]);
+        if (game->players[n].alive)
+        {
+            update_powers(&game->players[n]);
+        }
+
+        //nothing new drops while a player is choosing, for the same reason
+        if (game->boss.state != boss_reward || game->items[n].active)
+        {
+            update_items(&game->items[n], game);
+        }
+        for (i = 0; i < game->player_count; i++)
+        {
+            check_item_collision(game, n, &game->players[i]);
+        }
     }
-    check_item_collision(&game->items, &game->player, &game->score);
 
     //increase score increment each second the player survives if a new wave is reached:
     //(the score timer has to pass more than SCORE_TIME_DELAY whole seconds, so points come every 2 seconds)
@@ -3694,14 +4217,14 @@ void populate_file_scores(FILE *file_ptr, high_score a_score)
     fprintf(file_ptr, a_score.crowned ? "%d *\n" : "%d\n", a_score.score); //the star is for killing the queen
 }
 
-void write_scores_to_file(high_score high_scores[])
+void write_scores_to_file(high_score high_scores[], const char *file)
 //does exactly that!
 {
 
     FILE *file_ptr;
     int i;
 
-    if ((file_ptr = fopen("high_scores.dat", "w")) == NULL)
+    if ((file_ptr = fopen(file, "w")) == NULL)
     printf("File could not be opened");
     else
 
@@ -3714,7 +4237,7 @@ void write_scores_to_file(high_score high_scores[])
 
 }
 
-void update_high_scores(my_string name, int player_score, bool crowned, high_score high_scores[], int position)
+void update_high_scores(my_string name, int player_score, bool crowned, high_score high_scores[], int position, const char *file)
 //move all existing scores down one spot from the position where the player's score will be inserted,
 //then insert the players score into the table.
 {
@@ -3728,14 +4251,18 @@ void update_high_scores(my_string name, int player_score, bool crowned, high_sco
     
     }
     
+    if (name.str[0] == '\0') //an empty line would muddle up the file
+    {
+        strcpy(name.str, "No name");
+    }
     strncpy(high_scores[position].name.str, name.str, 256); //cannot assign directly to arrays of strings - need to use strncpy instead
     high_scores[position].score = player_score;
     high_scores[position].crowned = crowned;
 
-    write_scores_to_file(high_scores);
+    write_scores_to_file(high_scores, file);
 }
 
-void game_over(int player_score, bool crowned, high_score high_scores[])
+void game_over(int player_score, bool crowned, high_score high_scores[], const char *file, bool team)
 {
     //check if player score is higher than any existing scores in the table. If so, update the table of high scores. Logic set out so that scores will always be in descending order.
     int i, position;
@@ -3766,7 +4293,7 @@ void game_over(int player_score, bool crowned, high_score high_scores[])
             
             draw_text("New high score!", ColorYellow, load_font("retro.ttf", 24), left_edge() + 310, 340);
             
-            draw_text("Enter your name: ", ColorYellow, load_font("retro.ttf", 24), left_edge() + 250, 430);
+            draw_text(team ? "Team name: " : "Enter your name: ", ColorYellow, load_font("retro.ttf", 24), left_edge() + (team ? 330 : 250), 430);
             if(!reading_text() && !key_down(VK_RETURN))
             {
                 start_reading_text(ColorYellow, 25, load_font("retro.ttf", 24), left_edge() + 470, 430);
@@ -3776,7 +4303,11 @@ void game_over(int player_score, bool crowned, high_score high_scores[])
             if( key_down(VK_RETURN) )
             {
                 new_high_score = false;
-                update_high_scores(name, player_score, crowned, high_scores, position);
+                update_high_scores(name, player_score, crowned, high_scores, position, file);
+                if (team)
+                {
+                    coop_share_score(name.str, player_score, crowned);
+                }
             }
 
             
@@ -3804,33 +4335,6 @@ void game_over(int player_score, bool crowned, high_score high_scores[])
 
 }
 
-void new_game(game_data *main_game_data)
-{
-   setup_game(main_game_data);
-   hide_mouse(); 
-   main_game_data->player.alive = true;
-
-   do
-   //main game loop
-    {
-        if(main_game_data->player.alive)
-        {
-            handle_input(&main_game_data->player, &main_game_data->bomb, main_game_data->boss.state != boss_reward);
-            update_game(main_game_data);
-            draw_game(main_game_data);
-            refresh_screen_restrict_fps(60);
-        }
-        else
-        {
-            game_over(main_game_data->score, main_game_data->crowned, main_game_data->high_scores);
-        }
-
-    } while ( ! window_close_requested() && ! key_down(VK_ESCAPE) );
-
-   
-}
-
-
 void populate_score(FILE *file_ptr, high_score *a_score, int ypos)
 //poplulate a single score record in the array
 
@@ -3850,7 +4354,7 @@ void populate_score(FILE *file_ptr, high_score *a_score, int ypos)
     a_score->ypos = ypos;
 }
 
-void read_scores_from_file(high_score scores[])
+void read_scores_from_file(high_score scores[], const char *file)
 //reads in the list of high scores from the data file
 {
 
@@ -3859,7 +4363,7 @@ void read_scores_from_file(high_score scores[])
 
     int score_ypos = 120;
 
-    if ((file_ptr = fopen("high_scores.dat", "r")) == NULL)
+    if ((file_ptr = fopen(file, "r")) == NULL)
         printf("File could not be opened\n");
     else 
     {
@@ -3872,6 +4376,64 @@ void read_scores_from_file(high_score scores[])
 
 fclose(file_ptr);
 }
+
+void new_game(game_data *game, int players)
+{
+   bool coop = players > 1;
+
+   setup_game(game, players);
+   hide_mouse(); 
+   if (coop)
+   {
+       coop_playing(true);
+   }
+
+   do
+   //main game loop
+    {
+        if(living_players(game) > 0)
+        {
+            handle_input(game);
+            update_game(game);
+            if (living_players(game) == 0)
+            {
+                //the game waits here until the explosion sound has finished
+                do
+                {
+                    delay(1000);
+                } while (sound_effect_playing(sound_effect_named("explosion") ) );
+            }
+            draw_game(game, 0);
+            refresh_screen();
+            if (coop)
+            {
+                history[game->frame % HISTORY] = *game;
+                coop_start_frame(game->frame);
+                draw_game(game, 1);
+                coop_send_frame();
+            }
+            refresh_screen_restrict_fps(60);
+        }
+        else if (coop)
+        {
+            coop_mirror(true);
+            read_scores_from_file(game->coop_scores, "coop_scores.dat");
+            game_over(game->score, game->crowned, game->coop_scores, "coop_scores.dat", true);
+            coop_mirror(false);
+        }
+        else
+        {
+            game_over(game->score, game->crowned, game->high_scores, "high_scores.dat", false);
+        }
+
+    } while ( ! window_close_requested() && ! key_down(VK_ESCAPE) );
+
+   if (coop)
+   {
+       coop_playing(false);
+   }
+}
+
 
 void draw_score(high_score score)
 {
@@ -3907,12 +4469,15 @@ bool menu_button_clicked(int x1, int x2, int y1, int y2)
     return result;
 }
 
-void display_high_scores(high_score scores[])
+void display_high_scores(game_data *game)
 {
-//procedure to draw the table of high scores.
+//procedure to draw the table of high scores. There's another for teams of two.
 
     int i;
+    bool teams = false;
+    const char *title;
 
+    read_scores_from_file(game->coop_scores, "coop_scores.dat"); //a mate's computer might have added one
     do
     {
         process_events();
@@ -3920,19 +4485,23 @@ void display_high_scores(high_score scores[])
         draw_backdrop("background");
         show_mouse();
 
-        draw_text("HIGH SCORES", ColorYellow, load_font("retro.ttf", 60), left_edge() + 235, 10);
+        if (mouse_clicked(LEFT_BUTTON))
+        {
+            teams = !teams;
+        }
+        title = teams ? "CO-OP SCORES" : "HIGH SCORES";
+
+        draw_text_centred(title, ColorYellow, 60, screen_width()/2, 10);
 
         for(i = 0; i < MAX_HIGH_SCORES; i++)
         {
-            draw_score(scores[i]);
-
-            draw_text("HIGH SCORES", ColorYellow, load_font("retro.ttf", 60), left_edge() + 235, 10);
-
+            draw_score(teams ? game->coop_scores[i] : game->high_scores[i]);
         }
         
-        draw_text("Press Esc to return to the main menu.", ColorWhite, load_font("retro.ttf", 20), left_edge() + 220, 550); //this should be moved to calling procedure
+        draw_text_centred(teams ? "Click for the solo scores" : "Click for the co-op scores", ColorYellow, 20, screen_width()/2, 522);
+        draw_text_centred("Press Esc to return to the main menu.", ColorWhite, 20, screen_width()/2, 552);
 
-    refresh_screen();
+        refresh_screen();
 
         if( ( key_down(VK_RALT) || key_down(VK_LALT) ) && key_down(VK_RETURN) )
         //allow toggle of full screen with ALT + ENTER
@@ -3944,10 +4513,22 @@ void display_high_scores(high_score scores[])
 }
 
 
+bool menu_item(const char *text, int y)
+//draw one of the choices on the main menu. Returns true if it's clicked.
+{
+    const color blue = 0xFF3F48CC;
+    int half = strlen(text) * 12;
+    int x = screen_width()/2;
+    bool on = mouse_x() >= x - half && mouse_x() <= x + half && mouse_y() >= y + 4 && mouse_y() < y + 44;
+
+    draw_text_centred(text, on ? ColorWhite : blue, 48, x, y);
+    return menu_button_clicked(x - half, x + half, y + 4, y + 43);
+}
+
 int main()
 {
-    game_data main_game_data;
-    bool newgame_clicked, highscore_clicked, quit_clicked = false;
+    static game_data main_game_data;
+    bool newgame_clicked, coop_clicked, highscore_clicked, quit_clicked = false;
     bool escape_held = false; //was escape already down? The press that ends a game is still down when the menu appears
 
     //open_audio();
@@ -3957,22 +4538,22 @@ int main()
     load_default_colors();
     load_resources();
 
-    read_scores_from_file(main_game_data.high_scores);
+    read_scores_from_file(main_game_data.high_scores, "high_scores.dat");
         
 //main menu - loop displaying this screen until one of the menu items are selected
    do
    {
         process_events();
         clear_screen_to(ColorBlack);
-        draw_backdrop("menu");
+        draw_backdrop("title");
         draw_text_centred("2.0", ColorRed, 72, screen_width()/2 - 10, 214); //the title in the picture is a touch left of centre
-        draw_text("Toggle full screen (recommended): ALT + ENTER", ColorGrey, load_font("retro.ttf", 20), left_edge() + 180, 550);
+        draw_text_centred("Toggle full screen (recommended): ALT + ENTER", ColorGrey, 20, screen_width()/2, 560);
+        newgame_clicked = menu_item("New game", 312);
+        coop_clicked = menu_item("Co-op", 360);
+        highscore_clicked = menu_item("High scores", 408);
+        quit_clicked = menu_item("Quit", 456);
         refresh_screen();
         show_mouse();
-
-        newgame_clicked = menu_button_clicked(left_edge() + 292, left_edge() + 488, 340, 370); //coordinates easily obtained by opening menu bmp in mspaint
-        highscore_clicked = menu_button_clicked(left_edge() + 267, left_edge() + 538, 386, 415);
-        quit_clicked = menu_button_clicked(left_edge() + 343, left_edge() + 438, 429, 460);
 
         //escape goes back one step at a time: from the game to the menu, then from full screen to a window
         if(key_down(VK_ESCAPE) && !escape_held)
@@ -3982,12 +4563,21 @@ int main()
 
         if(newgame_clicked)
         {
-            new_game(&main_game_data);
+            new_game(&main_game_data, 1);
+        }
+
+        if(coop_clicked)
+        {
+            coop_open_lobby();
+        }
+        if(coop_start_pressed())
+        {
+            new_game(&main_game_data, 2);
         }
 
         if(highscore_clicked)
         {
-            display_high_scores(main_game_data.high_scores);
+            display_high_scores(&main_game_data);
         }
 
         escape_held = key_down(VK_ESCAPE);

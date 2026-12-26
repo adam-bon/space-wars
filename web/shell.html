@@ -41,6 +41,17 @@
     padding: 12px 28px; cursor: pointer;
   }
   #overlay button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+  #coop { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: rgba(0, 0, 0, 0.86); text-align: center; padding: 24px; cursor: default; }
+  #coop[hidden], #note[hidden], #cooplink[hidden] { display: none; }
+  #coop .title { font: 40px "Retro", monospace; color: var(--lime); letter-spacing: 3px; }
+  #coopmsg { max-width: 32em; }
+  #coopaddress { width: min(34em, 80vw); font: 15px ui-monospace, Menlo, Consolas, monospace; color: #fff; background: #0c0e18; border: 1px solid var(--dim); border-radius: 3px; padding: 10px 12px; text-align: center; }
+  #coopbuttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+  #coopbuttons button { font: 18px "Retro", monospace; color: #000; background: var(--lime); border: 1px solid var(--lime); border-radius: 3px; padding: 12px 26px; cursor: pointer; }
+  #coopbuttons button.quiet { color: var(--fg); background: transparent; border-color: var(--dim); }
+  #coopbuttons button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+  #note { position: absolute; left: 50%; top: 14%; transform: translateX(-50%); z-index: 1; max-width: 90%; padding: 8px 16px; font-size: 14px; color: #fff; background: rgba(5, 6, 10, 0.88); border: 1px solid var(--dim); border-radius: 4px; pointer-events: none; }
+  #stage.two:not(:fullscreen) { width: min(960px, 100%); aspect-ratio: var(--shape); }
   #bar { width: 0; height: 3px; background: var(--lime); transition: width 0.15s; }
   #barwrap { width: 240px; height: 3px; background: var(--line); }
   /* Touch screens have no right click or keys, so they get a bomb button. */
@@ -84,6 +95,13 @@
     <div id="barwrap"><div id="bar"></div></div>
     <button id="play" hidden>Play</button>
   </div>
+  <div id="coop" hidden>
+    <div class="title"></div>
+    <div id="coopmsg"></div>
+    <div id="cooplink"><input id="coopaddress" readonly aria-label="Link to send"></div>
+    <div id="coopbuttons"></div>
+  </div>
+  <div id="note" hidden></div>
 </div>
 
 <button id="bomb" type="button">Bomb</button>
@@ -117,6 +135,9 @@
   // saved for offline play while it's still changing.
   var V2 = /\/2\.0\/(index\.html)?$/.test(location.pathname);
   var STORE_KEY = TEST ? 'spacewars.test.high_scores' : V2 ? 'spacewars.2.0.high_scores' : 'spacewars.high_scores.v2';
+  var COOP_KEY = STORE_KEY + '.coop';                                    // teams of two have their own high scores
+  var BUILD = '%BUILD%';                                                  // changes whenever the code does. Both players need the same one
+  var JOIN = (/[?&]join=([A-Z0-9]{6})\b/i.exec(location.search) || [])[1];  // has a mate sent them here?
   var overlay = document.getElementById('overlay');
   var msg = document.getElementById('msg');
   var bar = document.getElementById('bar');
@@ -193,21 +214,26 @@
           await SG.loadAll(manifest, function (done, total) { bar.style.width = (100 * done / total) + '%'; });
 
           // high scores: the browser's saved copy, or the empty starting table
-          var scores = null;
-          try { scores = localStorage.getItem(STORE_KEY); } catch (e) {}
-          if (!scores) scores = await (await fetch('high_scores.dat')).text();
-          FS.writeFile('/high_scores.dat', scores);
-          var saved = scores;
+          var empty = await (await fetch('high_scores.dat')).text();
+          var files = [['/high_scores.dat', STORE_KEY], ['/coop_scores.dat', COOP_KEY]].map(function (f) {
+            var scores = null;
+            try { scores = localStorage.getItem(f[1]); } catch (e) {}
+            FS.writeFile(f[0], scores || empty);
+            return { path: f[0], key: f[1], saved: scores || empty };
+          });
           setInterval(function () {
-            try {
-              var now = FS.readFile('/high_scores.dat', { encoding: 'utf8' });
-              if (now !== saved) { localStorage.setItem(STORE_KEY, now); saved = now; }
-            } catch (e) {}
+            files.forEach(function (f) {
+              try {
+                var now = FS.readFile(f.path, { encoding: 'utf8' });
+                if (now !== f.saved) { localStorage.setItem(f.key, now); f.saved = now; }
+              } catch (e) {}
+            });
           }, 1000);
 
           SG.attachInput();
           saveForOffline();
-          msg.textContent = '';
+          msg.textContent = JOIN ? 'Your mate wants you in their game.' : '';
+          if (JOIN) play.textContent = 'Join';
           document.getElementById('barwrap').hidden = true;
           play.hidden = false;
           play.focus();
@@ -217,6 +243,7 @@
             SG.running = true;
             if (document.fullscreenElement) SG.lockMouse();
             removeRunDependency('swingame-assets');
+            if (JOIN) Coop.join(JOIN.toUpperCase());
           };
         } catch (e) {
           console.error(e);
