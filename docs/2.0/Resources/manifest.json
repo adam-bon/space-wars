@@ -1,5 +1,5 @@
 {
- "version": "e148e59e4ef2",
+ "version": "eef82827ec84",
  "images": [
   "alienbullet.png",
   "ammo.png",
@@ -20,7 +20,9 @@
   "gameover@2x.png",
   "menu@2x.png",
   "player.png",
+  "player2.png",
   "playerbullet.png",
+  "playerbullet2.png",
   "power_bomb@2x.png",
   "power_rapid@2x.png",
   "power_shield@2x.png",
@@ -37,6 +39,8 @@
   "queen_sac_burst@2x.png",
   "queen_sac_hit@2x.png",
   "queen_shot@2x.png",
+  "revive@2x.png",
+  "revive_lit@2x.png",
   "shield.png",
   "shooter.png",
   "small_shield.png",
@@ -44,6 +48,7 @@
   "splitter@2x.png",
   "stalker.png",
   "thief@2x.png",
+  "title@2x.png",
   "worm_core@2x.png",
   "worm_core_hit@2x.png",
   "worm_core_hurt@2x.png",
@@ -51,7 +56,10 @@
   "worm_head_open@2x.png",
   "worm_piece@2x.png",
   "worm_shot@2x.png",
-  "worm_tail@2x.png"
+  "worm_tail@2x.png",
+  "wreck2@2x.png",
+  "wreck@2x.png",
+  "wreck_glow@2x.png"
  ],
  "fonts": [
   "retro.ttf"
@@ -70,6 +78,7 @@
   "hit_metal2.wav",
   "hit_metal3.wav",
   "laser_recharge.wav",
+  "revive.wav",
   "roar.wav",
   "shield_active.wav",
   "shield_impact.wav",
