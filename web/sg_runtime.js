@@ -33,6 +33,10 @@ var SG = {
   clicked: new Set(),
   pressed: new Set(),  // mouse buttons (or a finger, as the left one) held down on the game
   mouse: { x: 0, y: 0 },
+  mouseLocked: false,  // is the browser holding the real cursor still? See the mouse section
+  pointer: { x: 0, y: 0 },   // where the mouse is, or would be
+  cursorShown: true,
+  running: false,      // has the player pressed Play?
   reading: null,       // {text, max, font, color, x, y} while reading text
   readText: '',
 
@@ -115,14 +119,38 @@ SG.loadAll = async function (manifest, onProgress) {
 
 SG.openWindow = function (w, h, caption) {
   SG.canvas = document.getElementById('canvas');
-  SG.w = w;
-  SG.h = h;
-  SG.canvas.width = w * SG.SCALE;
-  SG.canvas.height = h * SG.SCALE;
   SG.ctx = SG.canvas.getContext('2d', { alpha: false });
+  SG.windowWidth = w;
+  SG.h = h;
+  SG.setWidth(w);
+  SG.fitScreen();
+  if (caption) document.title = caption;
+};
+
+// The game's window is 4:3. In full screen, the game gets wider to match the
+// shape of the screen, instead of having black bars down the sides. Its height
+// stays the same, so everything stays the same size. The change waits for the
+// start of a frame, in processEvents.
+SG.fitScreen = function () {
+  if (!SG.canvas) return;
+  SG.wantedWidth = SG.windowWidth;
+  if (document.fullscreenElement) {
+    var shape = Math.min(2.4, Math.max(SG.windowWidth / SG.h, window.innerWidth / window.innerHeight));
+    SG.wantedWidth = 2 * Math.round(SG.h * shape / 2);
+  }
+};
+window.addEventListener('resize', function () { SG.fitScreen(); });
+
+SG.setWidth = function (w) {
+  var wider = w - SG.w;
+  SG.w = w;
+  SG.canvas.width = w * SG.SCALE;
+  SG.canvas.height = SG.h * SG.SCALE;
   SG.ctx.setTransform(SG.SCALE, 0, 0, SG.SCALE, 0, 0);
   SG.ctx.imageSmoothingQuality = 'high';
-  if (caption) document.title = caption;
+  document.getElementById('stage').style.setProperty('--shape', w / SG.h);
+  SG.pointer.x += wider / 2;
+  if (SG.reading) SG.reading.x += wider / 2;
 };
 
 SG.css = function (c) {
@@ -209,9 +237,24 @@ SG.drawText = function (fontId, text, c, x, y) {
 SG.drawCollectedText = function () {
   var r = SG.reading;
   if (r && r.text) SG.drawText(r.font, r.text, r.color, r.x, r.y);
+  if (SG.mouseLocked && SG.cursorShown) SG.drawCursor();
+};
+
+// The browser hides the real cursor while the mouse is locked, so the menus need their own.
+SG.drawCursor = function () {
+  var ctx = SG.ctx, x = SG.mouse.x, y = SG.mouse.y;
+  ctx.beginPath();
+  [[0, 0], [0, 17], [4, 13.4], [6.8, 19.6], [9.4, 18.4], [6.7, 12.4], [12, 12]].forEach(function (p) { ctx.lineTo(x + p[0], y + p[1]); });
+  ctx.closePath();
+  ctx.fillStyle = '#fff';
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 1.2;
+  ctx.fill();
+  ctx.stroke();
 };
 
 SG.setCursor = function (visible) {
+  SG.cursorShown = visible;
   if (SG.canvas) SG.canvas.style.cursor = visible ? 'default' : 'none';
 };
 
@@ -233,6 +276,7 @@ SG.leavingFullScreen = false;
 SG.enterFullScreen = function () {
   var stage = document.getElementById('stage');
   if (!stage.requestFullscreen) return;
+  SG.lockMouse();   // first, because browsers only allow it straight after a click or key press, and full screen uses that up
   Promise.resolve(stage.requestFullscreen()).then(function () {
     if (navigator.keyboard && navigator.keyboard.lock) return navigator.keyboard.lock(['Escape']);
   }).catch(function () { /* the browser said no; carry on */ });
@@ -242,13 +286,59 @@ SG.leaveFullScreen = function () {
   SG.leavingFullScreen = true;
   document.exitFullscreen();
 };
+SG.isTouch = function () { return matchMedia('(hover: none) and (pointer: coarse)').matches; };
 document.addEventListener('fullscreenchange', function () {
+  SG.fitScreen();
   if (document.fullscreenElement) return;
+  SG.unlockMouse();
   // Phones leave full screen with a swipe, which shouldn't end the game.
-  var touch = matchMedia('(hover: none) and (pointer: coarse)').matches;
-  if (!SG.leavingFullScreen && !touch) SG.tapKey(27);
+  if (!SG.leavingFullScreen && !SG.isTouch()) SG.tapKey(27);
   SG.leavingFullScreen = false;
 });
+
+// ---------------------------------------------------------------- the mouse in full screen
+
+// On a Mac, the Dock slides up over the game when the cursor touches the bottom
+// of the screen. So in full screen the browser holds the real cursor still and
+// only reports how far the mouse moves, and SG.pointer follows it. That also
+// keeps the ship from getting stuck when the mouse leaves the picture.
+SG.lockMouse = function () {
+  var canvas = document.getElementById('canvas');
+  if (!SG.running || SG.mouseLocked || SG.isTouch() || !canvas.requestPointerLock) return;
+  Promise.resolve(canvas.requestPointerLock()).catch(function () { /* the next click tries again */ });
+};
+SG.unlockMouse = function () {
+  if (!SG.mouseLocked) return;
+  SG.unlocking = true;
+  document.exitPointerLock();
+};
+document.addEventListener('pointerlockchange', function () {
+  SG.mouseLocked = document.pointerLockElement !== null;
+  if (SG.mouseLocked) return;
+  if (SG.unlocking) { SG.unlocking = false; return; }
+  // The browser let go of it. If the player has gone to another app, that's
+  // all. Otherwise they pressed Escape, in a browser that uses the first press
+  // for this, so pass it on to the game.
+  setTimeout(function () {
+    if (document.fullscreenElement && document.hasFocus() && !document.hidden && !SG.mouseLocked) SG.tapKey(27);
+  }, 150);
+});
+
+// Where a mouse event is, in the game's pixels.
+SG.locate = function (e) {
+  if (SG.mouseLocked) {
+    var scale = SG.h / SG.canvas.getBoundingClientRect().height;
+    if (e.type === 'pointermove') {
+      SG.pointer.x += e.movementX * scale;
+      SG.pointer.y += e.movementY * scale;
+    }
+    SG.pointer.x = Math.min(SG.w, Math.max(0, SG.pointer.x));
+    SG.pointer.y = Math.min(SG.h, Math.max(0, SG.pointer.y));
+  } else {
+    SG.pointer = SG.toCanvas(e.clientX, e.clientY);
+  }
+  return SG.pointer;
+};
 
 // ---------------------------------------------------------------- audio
 
@@ -321,7 +411,7 @@ SG.attachInput = function () {
   window.addEventListener('blur', function () { SG.queue.push({ t: 'blur' }); });
   window.addEventListener('pointermove', function (e) {
     if (!SG.canvas) return;
-    var p = SG.toCanvas(e.clientX, e.clientY);
+    var p = SG.locate(e);
     SG.queue.push({ t: 'move', x: p.x, y: p.y });
     // While one mouse button is held, the browser reports another being let go
     // as a move, not a pointerup. Without this, a right click would get lost
@@ -331,7 +421,8 @@ SG.attachInput = function () {
   });
   window.addEventListener('pointerdown', function (e) {
     if (!SG.canvas) return;
-    var p = SG.toCanvas(e.clientX, e.clientY);
+    if (e.pointerType === 'mouse' && document.fullscreenElement) SG.lockMouse();   // in case the browser said no before, or the player has come back from another app
+    var p = SG.locate(e);
     SG.queue.push({ t: 'move', x: p.x, y: p.y });
     pushButtons(e);
   });
@@ -339,7 +430,7 @@ SG.attachInput = function () {
   window.addEventListener('pointerup', function (e) {
     pushButtons(e);
     if (!SG.canvas || e.target !== SG.canvas) return;
-    var p = SG.toCanvas(e.clientX, e.clientY);
+    var p = SG.locate(e);
     SG.queue.push({ t: 'move', x: p.x, y: p.y });
     SG.pushClick(e.button);
   });
@@ -351,6 +442,7 @@ SG.attachInput = function () {
 
 // SwinGame's ProcessEvents: apply everything that happened since last time.
 SG.processEvents = function () {
+  if (SG.wantedWidth !== SG.w) SG.setWidth(SG.wantedWidth);
   SG.clicked.clear();
   // a key pressed and released within one frame still counts as down for that frame
   SG.releaseNext.forEach(function (k) { SG.keys.delete(k); });

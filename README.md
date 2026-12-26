@@ -8,12 +8,13 @@ Move with the mouse, click or press <kbd>Space</kbd> to fire, <kbd>Alt</kbd>+<kb
 
 ## Running it in a browser
 
-SwinGame (built on SDL 1.2) has no WebAssembly version, so [`lib/`](lib) has a small stand-in for the 43 SwinGame functions the game calls. They have the same names and signatures, but run on the browser's canvas, input events and Web Audio. The 2017 game code is untouched, apart from the bomb pickup, the bosses and their power-ups, added in 2026. [Emscripten](https://emscripten.org)'s Asyncify lets its original blocking game loops run in a browser tab.
+SwinGame (built on SDL 1.2) has no WebAssembly version, so [`lib/`](lib) has a small stand-in for the 43 SwinGame functions the game calls. They have the same names and signatures, but run on the browser's canvas, input events and Web Audio. The 2017 game code is untouched, apart from what was added in 2026: the bomb pickup, the bosses and their power-ups, and the wider full screen. [Emscripten](https://emscripten.org)'s Asyncify lets its original blocking game loops run in a browser tab.
 
 A few details carried over from the original:
 
 - **Speed.** Everything in the game moves a fixed amount per frame, so frame timing decides how fast it plays. `refresh_screen_restrict_fps` copies the timing logic from the `SGSDK.dll` the game shipped with, and the game runs at the same 60 frames a second.
 - **Collisions** are pixel-perfect, like SwinGame's.
+- **Full screen** makes the game wider to match the shape of the screen, instead of adding black bars. In a window it's 800x600, as it always was.
 - **High scores** start from an empty table and are saved in each player's browser.
 - `alien_bullet.wav` is loaded but was never in the game's folder and is never played, in 2017 or now.
 

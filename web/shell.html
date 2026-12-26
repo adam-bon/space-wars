@@ -28,7 +28,7 @@
   }
   #stage:fullscreen { width: 100vw; height: 100vh; border: 0; border-radius: 0; display: flex; align-items: center; justify-content: center; }
   canvas { display: block; width: 100%; height: 100%; touch-action: none; }
-  #stage:fullscreen canvas { width: min(100vw, calc(100vh * 4 / 3)); height: auto; aspect-ratio: 4 / 3; }
+  #stage:fullscreen canvas { width: min(100vw, calc(100vh * var(--shape, 1.3333))); height: auto; aspect-ratio: var(--shape, 1.3333); }
   #overlay {
     position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 18px; background: rgba(0, 0, 0, 0.82); text-align: center; padding: 24px; cursor: default;
@@ -52,7 +52,7 @@
       touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
     }
     #bomb:active { background: #fff; }
-    #stage #bomb { position: absolute; right: 16px; bottom: 16px; width: auto; padding: 22px 18px; }
+    #stage #bomb { position: absolute; right: 16px; bottom: 25%; width: auto; padding: 22px 18px; }   /* clear of the timer */
   }
   .controls { width: min(800px, 100%); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 20px; margin-top: 12px; color: var(--dim); font-size: 13px; }
   .controls kbd { font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--fg); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 3px; padding: 1px 5px; }
@@ -121,6 +121,8 @@
   var play = document.getElementById('play');
 
   function showMessage(title, text, buttonText, onClick) {
+    SG.running = false;
+    SG.unlockMouse();   // the button needs the real cursor
     overlay.classList.remove('hidden');
     overlay.querySelector('.title').textContent = title;
     msg.textContent = text;
@@ -198,6 +200,8 @@
           play.onclick = function () {
             SG.audio.resume();
             overlay.classList.add('hidden');
+            SG.running = true;
+            if (document.fullscreenElement) SG.lockMouse();
             removeRunDependency('swingame-assets');
           };
         } catch (e) {

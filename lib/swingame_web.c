@@ -43,7 +43,7 @@ EM_JS(void, js_set_cursor, (int visible), { SG.setCursor(visible); });
 EM_JS(void, js_toggle_full_screen, (void), { SG.toggleFullScreen(); });
 EM_JS(void, js_leave_full_screen, (void), { SG.leaveFullScreen(); });
 EM_JS(double, js_now, (void), { return SG.now(); });
-EM_JS(void, js_process_events, (void), { SG.processEvents(); });
+EM_JS(int, js_process_events, (void), { SG.processEvents(); return SG.w; });
 EM_JS(int, js_key_down, (int code), { return SG.keys.has(code) ? 1 : 0; });
 EM_JS(int, js_mouse_clicked, (int button), { return SG.clicked.has(button) ? 1 : 0; });
 EM_JS(int, js_mouse_down, (int button), { return SG.pressed.has(button) ? 1 : 0; });
@@ -318,7 +318,7 @@ void draw_text(const char *theText, color textColor, font theFont, float x, floa
 
 void process_events(void)
 {
-    js_process_events();
+    screen_w = js_process_events();   /* the screen gets wider in full screen: see SG.fitScreen */
 }
 
 bool window_close_requested(void)

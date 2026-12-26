@@ -319,6 +319,23 @@ void load_resources()
 }
 
 
+int left_edge()
+//The menus and text were laid out for a screen 800 pixels wide, but full screen can be wider. This is how far across the middle 800 pixels start.
+{
+    return (screen_width() - 800) / 2;
+}
+
+void draw_backdrop(const char *name)
+//The backgrounds are 800 pixels wide too. Put this one in the middle, and carry on the stars either side of it.
+{
+    if (left_edge() > 0)
+    {
+        draw_bitmap_named("background", left_edge() - 800, 0);
+        draw_bitmap_named("background", left_edge() + 800, 0);
+    }
+    draw_bitmap_named(name, left_edge(), 0);
+}
+
 bitmap alien_bitmap(alien_kind kind)
 //
 // Gets the bitmap for indicated alien kind
@@ -977,10 +994,10 @@ void draw_choices(const boss_data *boss)
     char points[12];
 
     sprintf(points, "+%d", boss_reward_points(boss));
-    draw_text_centred(boss->frames < 90 ? points : "CHOOSE ONE", ColorYellow, 60, 400, 110);
+    draw_text_centred(boss->frames < 90 ? points : "CHOOSE ONE", ColorYellow, 60, screen_width()/2, 110);
     if (boss->frames > POWER_FLY_FRAMES)
     {
-        draw_text_centred("Fly onto one and press Space", ColorWhite, 20, 400, 185);
+        draw_text_centred("Fly onto one and press Space", ColorWhite, 20, screen_width()/2, 185);
     }
 
     for (i = 0; i < boss->choice_count; i++)
@@ -1168,7 +1185,7 @@ void draw_boss(const boss_data *boss, const player_data *player)
     {
         if ((boss->frames / 20) % 2 == 0)
         {
-            draw_text("WARNING", ColorRed, load_font("retro.ttf", 60), 295, 230);
+            draw_text("WARNING", ColorRed, load_font("retro.ttf", 60), left_edge() + 295, 230);
         }
     }
     else if (boss->state == boss_reward)
@@ -1196,14 +1213,14 @@ void draw_boss(const boss_data *boss, const player_data *player)
         }
         else
         {
-            fill_rectangle(ColorGrey, 248, 8, 304, 16);
-            fill_rectangle(ColorBlack, 250, 10, 300, 12);
-            fill_rectangle(ColorRed, 250, 10, 300 * boss->health / most_health, 12);
+            fill_rectangle(ColorGrey, left_edge() + 248, 8, 304, 16);
+            fill_rectangle(ColorBlack, left_edge() + 250, 10, 300, 12);
+            fill_rectangle(ColorRed, left_edge() + 250, 10, 300 * boss->health / most_health, 12);
         }
     }
     else if (boss->state == boss_beaten && boss->frames < 120)
     {
-        draw_text_centred(power_name(boss->picked), ColorYellow, 60, 400, 130);
+        draw_text_centred(power_name(boss->picked), ColorYellow, 60, screen_width()/2, 130);
     }
 
     for (i = 0; i < MAX_BLASTS; i++)
@@ -1264,7 +1281,7 @@ void draw_game(const game_data *game)
     sprintf(strbombs, "%d", game->player.bombs);
     
     clear_screen_to(ColorBlack);
-    draw_bitmap_named("background", 0,0);
+    draw_backdrop("background");
 
     draw_bomb (game->bomb);
     draw_player (game->player);
@@ -1289,10 +1306,10 @@ void draw_game(const game_data *game)
     draw_bitmap_named("ammo", 5, 550);
     draw_text(strammo, ColorYellow, load_font("retro.ttf", 24), 50, 550);
 
-    draw_text("Timer: ",  ColorYellow, load_font("retro.ttf", 24), 650, 550);
-    draw_text(strtime, ColorYellow, load_font("retro.ttf", 24), 755, 550);
-    draw_text("Wave: ",  ColorYellow, load_font("retro.ttf", 24), 650, 570);
-    draw_text(strwave, ColorYellow, load_font("retro.ttf", 24), 755, 570);
+    draw_text("Timer: ",  ColorYellow, load_font("retro.ttf", 24), screen_width() - 150, 550);
+    draw_text(strtime, ColorYellow, load_font("retro.ttf", 24), screen_width() - 45, 550);
+    draw_text("Wave: ",  ColorYellow, load_font("retro.ttf", 24), screen_width() - 150, 570);
+    draw_text(strwave, ColorYellow, load_font("retro.ttf", 24), screen_width() - 45, 570);
 
  
     refresh_screen();
@@ -1646,12 +1663,10 @@ void update_choices(game_data *game)
         choice = &game->boss.choices[i];
         bmp = power_bitmap(choice->kind);
 
-        if (game->boss.frames <= POWER_FLY_FRAMES)
-        {
-            choice->x += (400 + (i - (game->boss.choice_count - 1) / 2.0) * 220 - choice->x) * 0.12;
-            choice->y += (280 - choice->y) * 0.12;
-        }
-        else if (bitmap_collision(game->player.bmp, game->player.x, game->player.y, bmp, choice->x - bitmap_width(bmp)/2, choice->y - bitmap_height(bmp)/2))
+        choice->x += (screen_width()/2 + (i - (game->boss.choice_count - 1) / 2.0) * 220 - choice->x) * 0.12;
+        choice->y += (280 - choice->y) * 0.12;
+
+        if (game->boss.frames > POWER_FLY_FRAMES && bitmap_collision(game->player.bmp, game->player.x, game->player.y, bmp, choice->x - bitmap_width(bmp)/2, choice->y - bitmap_height(bmp)/2))
         {
             game->boss.hovered = i;
         }
@@ -1749,7 +1764,7 @@ void choose_worm_target(worm_data *worm)
         worm->target_frames = 240;
         do //somewhere far enough away to make a proper sweep of it
         {
-            worm->target_x = 80 + rnd_upto(640);
+            worm->target_x = 80 + rnd_upto(screen_width() - 160);
             worm->target_y = 70 + rnd_upto(270); //mostly the top half, to leave the player some room
             tries ++;
         } while (tries < 8 && hypot(worm->target_x - worm->x, worm->target_y - worm->y) < 250);
@@ -1916,6 +1931,7 @@ void update_boss(boss_data *boss, const player_data *player)
         case boss_warning:
             if (boss->frames > BOSS_WARNING_FRAMES)
             {
+                boss->x = screen_width()/2;
                 boss->state = boss_arriving;
                 boss->frames = 0;
             }
@@ -1933,9 +1949,13 @@ void update_boss(boss_data *boss, const player_data *player)
             boss->angle += spin;
             boss->x += boss->dx;
             boss->y = 160 + round(sin(boss->frames * 0.03) * 25);
-            if (boss->x < 150 || boss->x > screen_width() - 150)
+            if (boss->x < 150)
             {
-                boss->dx = -boss->dx;
+                boss->dx = 2;
+            }
+            else if (boss->x > screen_width() - 150)
+            {
+                boss->dx = -2;
             }
             if (boss->frames % delay_frames == 0 && boss->rage_frames == 0)
             {
@@ -2600,15 +2620,15 @@ void game_over(int player_score, high_score high_scores[])
        if(new_high_score)
         {
             clear_screen_to(ColorBlack);
-            draw_bitmap_named("gameover", 0,0);
+            draw_backdrop("gameover");
         
             
-            draw_text("New high score!", ColorYellow, load_font("retro.ttf", 24), 310, 340);
+            draw_text("New high score!", ColorYellow, load_font("retro.ttf", 24), left_edge() + 310, 340);
             
-            draw_text("Enter your name: ", ColorYellow, load_font("retro.ttf", 24), 250, 430);
+            draw_text("Enter your name: ", ColorYellow, load_font("retro.ttf", 24), left_edge() + 250, 430);
             if(!reading_text() && !key_down(VK_RETURN))
             {
-                start_reading_text(ColorYellow, 25, load_font("retro.ttf", 24), 470, 430);
+                start_reading_text(ColorYellow, 25, load_font("retro.ttf", 24), left_edge() + 470, 430);
               
             }
             text_read_as_ascii(name.str);
@@ -2625,8 +2645,8 @@ void game_over(int player_score, high_score high_scores[])
         else
         {
             clear_screen_to(ColorBlack);
-            draw_bitmap_named("gameover", 0,0);
-            draw_text("Press Esc to return to the main menu.", ColorYellow, load_font("retro.ttf", 24), 175, 400);
+            draw_backdrop("gameover");
+            draw_text("Press Esc to return to the main menu.", ColorYellow, load_font("retro.ttf", 24), left_edge() + 175, 400);
             process_events();
             refresh_screen();
         }
@@ -2708,9 +2728,9 @@ void draw_score(high_score score)
 {
     char strscore[50];
 
-    draw_text(score.name.str, ColorYellow, load_font("retro.ttf", 24), score.name_xpos, score.ypos);
+    draw_text(score.name.str, ColorYellow, load_font("retro.ttf", 24), left_edge() + score.name_xpos, score.ypos);
     sprintf(strscore, "%d", score.score);
-    draw_text(strscore, ColorYellow, load_font("retro.ttf", 24), score.score_xpos, score.ypos);
+    draw_text(strscore, ColorYellow, load_font("retro.ttf", 24), left_edge() + score.score_xpos, score.ypos);
 
 }
 
@@ -2744,20 +2764,20 @@ void display_high_scores(high_score scores[])
     {
         process_events();
         clear_screen_to(ColorBlack);
-        draw_bitmap_named("background", 0,0);
+        draw_backdrop("background");
         show_mouse();
 
-        draw_text("HIGH SCORES", ColorYellow, load_font("retro.ttf", 60), 235, 10);
+        draw_text("HIGH SCORES", ColorYellow, load_font("retro.ttf", 60), left_edge() + 235, 10);
 
         for(i = 0; i < MAX_HIGH_SCORES; i++)
         {
             draw_score(scores[i]);
 
-            draw_text("HIGH SCORES", ColorYellow, load_font("retro.ttf", 60), 235, 10);
+            draw_text("HIGH SCORES", ColorYellow, load_font("retro.ttf", 60), left_edge() + 235, 10);
 
         }
         
-        draw_text("Press Esc to return to the main menu.", ColorWhite, load_font("retro.ttf", 20), 220, 550); //this should be moved to calling procedure
+        draw_text("Press Esc to return to the main menu.", ColorWhite, load_font("retro.ttf", 20), left_edge() + 220, 550); //this should be moved to calling procedure
 
     refresh_screen();
 
@@ -2791,14 +2811,14 @@ int main()
    {
         process_events();
         clear_screen_to(ColorBlack);
-        draw_bitmap_named("menu", 0,0);
-        draw_text("Toggle full screen (recommended): ALT + ENTER", ColorGrey, load_font("retro.ttf", 20), 180, 550);
+        draw_backdrop("menu");
+        draw_text("Toggle full screen (recommended): ALT + ENTER", ColorGrey, load_font("retro.ttf", 20), left_edge() + 180, 550);
         refresh_screen();
         show_mouse();
 
-        newgame_clicked = menu_button_clicked(292, 488, 340, 370); //coordinates easily obtained by opening menu bmp in mspaint
-        highscore_clicked = menu_button_clicked(267, 538, 386, 415);
-        quit_clicked = menu_button_clicked(343, 438, 429, 460);
+        newgame_clicked = menu_button_clicked(left_edge() + 292, left_edge() + 488, 340, 370); //coordinates easily obtained by opening menu bmp in mspaint
+        highscore_clicked = menu_button_clicked(left_edge() + 267, left_edge() + 538, 386, 415);
+        quit_clicked = menu_button_clicked(left_edge() + 343, left_edge() + 438, 429, 460);
 
         //escape goes back one step at a time: from the game to the menu, then from full screen to a window
         if(key_down(VK_ESCAPE) && !escape_held)
