@@ -4,14 +4,13 @@
  */
 #include <emscripten.h>
 
-extern int bomb_chance, bomb_shots, max_bombs;   /* in src/SpaceWars.c */
+extern int bomb_chance, bomb_shots;   /* in src/SpaceWars.c */
 extern int boss_time, worm_time, skip_first_boss;
 
-EMSCRIPTEN_KEEPALIVE void tune_bomb(int chance, int shots, int carry)
+EMSCRIPTEN_KEEPALIVE void tune_bomb(int chance, int shots)
 {
     bomb_chance = chance;
     bomb_shots = shots;
-    max_bombs = carry;
 }
 
 EMSCRIPTEN_KEEPALIVE void set_boss_time(int seconds)

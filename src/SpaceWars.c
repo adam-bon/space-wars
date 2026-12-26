@@ -32,14 +32,13 @@
 #define MAX_ALIENS 20 //<-MUST be divisible by 4!
 #define MAX_ITEMS 2
 #define MAX_ALIEN_BULLET_SPEED 3
-#define MAX_BOMB_SHOTS 120 //enough for three of the biggest bombs in the air at once
+#define MAX_BOMB_SHOTS 400 //enough to set off a stack of bombs in a hurry
 #define BLAST_FRAMES 12 //how long the bomb's flash stays on screen
 #define DEGREES_TO_RADIANS 0.0174532925
 
 //How strong the bomb is. These are variables so that the test site can change them during a game (see lib/tuning.c).
 int bomb_chance = 20; //out of every 100 pickups, how many are bombs
 int bomb_shots = 24;  //how many shots the bomb fires, spread evenly around a circle. Each one can kill one alien
-int max_bombs = 1;    //how many bombs the player can carry
 
 #define BOSS_HEALTH 30
 #define BOSS_REWARD 1000
@@ -1598,10 +1597,10 @@ bool any_power(const player_data *player)
     return player->powers[rapid_fire] || player->powers[auto_shield] || player->powers[bomb_factory];
 }
 
-int bomb_limit(const player_data *player)
-//how many bombs the player can carry. Twice as many after the first boss, to make room for the doubled drops
+int bomb_drop(const player_data *player)
+//how many bombs a bomb pickup is worth. Doubled after the first boss
 {
-    return any_power(player) ? max_bombs * 2 : max_bombs;
+    return any_power(player) ? 2 : 1;
 }
 
 int ammo_drop(const player_data *player)
@@ -1631,7 +1630,7 @@ void take_power_up(game_data *game, power_kind kind)
             game->player.shield += 1;
         break;
         case bomb_factory:
-            game->player.bombs = bomb_limit(&game->player);
+            game->player.bombs += bomb_drop(&game->player);
         break;
         default:
         break;
@@ -1679,7 +1678,7 @@ void update_choices(game_data *game)
 }
 
 void update_powers(player_data *player)
-//auto-shield makes a new shield when there's none left, and the bomb factory makes bombs until the player can't carry any more
+//auto-shield makes a new shield when there's none left, and the bomb factory never stops
 {
     if (player->powers[auto_shield] && player->shield == 0)
     {
@@ -1696,7 +1695,7 @@ void update_powers(player_data *player)
         player->shield_frames = 0;
     }
 
-    if (player->powers[bomb_factory] && player->bombs < bomb_limit(player))
+    if (player->powers[bomb_factory])
     {
         player->bomb_frames ++;
         if (player->bomb_frames >= BOMB_FACTORY_FRAMES)
@@ -1705,10 +1704,6 @@ void update_powers(player_data *player)
             player->bombs += 1;
             play_sound_effect_named("laser_recharge");
         }
-    }
-    else
-    {
-        player->bomb_frames = 0;
     }
 }
 
@@ -2427,12 +2422,7 @@ void check_item_collision(item_data *item, player_data *player, int *score)
             break;
             case bomb:
             {
-                //with no room for another bomb, the pickup is just worth its points
-                player->bombs += any_power(player) ? 2 : 1;
-                if (player->bombs > bomb_limit(player))
-                {
-                    player->bombs = bomb_limit(player);
-                }
+                player->bombs += bomb_drop(player);
                 play_sound_effect_named("laser_recharge");
                 *score += 50;
                 random_item(item);

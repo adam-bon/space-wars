@@ -100,7 +100,6 @@
   <p>Test version. Move the sliders to find the right strength for the bomb.</p>
   <label>Bombs: <output></output>% of pickups <input type="range" min="0" max="100" step="5" value="20"></label>
   <label>Shots per bomb: <output></output> <input type="range" min="4" max="40" value="24"></label>
-  <label>Most you can carry: <output></output> <input type="range" min="1" max="5" value="1"></label>
 </div>
 
 <div class="about">
@@ -148,7 +147,7 @@
       s.parentNode.querySelector('output').textContent = s.value;
       return +s.value;
     });
-    if (gameReady) Module._tune_bomb(values[0], values[1], values[2]);
+    if (gameReady) Module._tune_bomb(values[0], values[1]);
   }
   if (TEST) {
     document.querySelector('header .meta').textContent = 'TEST VERSION';
