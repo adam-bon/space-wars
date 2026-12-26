@@ -17,6 +17,12 @@ A few details carried over from the original:
 - **High scores** start from an empty table and are saved in each player's browser.
 - `alien_bullet.wav` is loaded but was never in the game's folder and is never played, in 2017 or now.
 
+## Playing offline
+
+The first visit saves the whole game (about 5 MB) on your device, and after that it runs with no connection. To give it its own icon, use the browser's **Install** or **Add to Home screen** option.
+
+[`web/sw.js`](web/sw.js) is the service worker that does it. The build stamps it with a hash of every file, so when a new version goes up, the next visit downloads it in the background and the visit after that plays it.
+
 ## Layout
 
 ```

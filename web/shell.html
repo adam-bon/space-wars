@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Space Wars</title>
 <link rel="icon" type="image/png" href="Resources/images/player.png">
+<link rel="manifest" href="app.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="theme-color" content="#05060a">
 <meta name="description" content="Space Wars, a C game from a 2017 uni assignment, running in the browser with WebAssembly.">
 <style>
   @font-face { font-family: "Retro"; src: url("Resources/fonts/retro.ttf") format("truetype"); }
@@ -77,6 +80,7 @@
 <div class="about">
   <p>A uni assignment from 2017, written in C with Swinburne's SwinGame library and compiled to WebAssembly to run in the browser. The game code is unchanged; only the SwinGame library underneath it is new.</p>
   <p id="source"></p>
+  <p id="offline" hidden>Saved on this device, so it works offline too.</p>
 </div>
 
 <script>
@@ -93,6 +97,15 @@
     document.getElementById('barwrap').hidden = true;
     play.hidden = !buttonText;
     if (buttonText) { play.textContent = buttonText; play.onclick = onClick; play.focus(); }
+  }
+
+  // Offline play: sw.js saves the whole game on the device. Called once
+  // everything has loaded, so the two don't compete for the connection.
+  function saveForOffline() {
+    var sw = navigator.serviceWorker;
+    if (!sw) return;
+    sw.register('sw.js').catch(function (e) { console.warn('Offline play is not available: ' + e.message); });
+    sw.ready.then(function () { document.getElementById('offline').hidden = false; });
   }
 
   var Module = {
@@ -120,6 +133,7 @@
           }, 1000);
 
           SG.attachInput();
+          saveForOffline();
           msg.textContent = '';
           document.getElementById('barwrap').hidden = true;
           play.hidden = false;

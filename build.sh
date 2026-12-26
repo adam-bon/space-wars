@@ -35,5 +35,8 @@ print(json.dumps({k: sorted(os.listdir(os.path.join(root, k))) for k in ("images
 EOF
 cp high_scores.dat "$OUT/high_scores.dat"
 touch "$OUT/.nojekyll"
+
+# Offline play. Last, because it lists and hashes everything above.
+python3 web/make_offline.py "$OUT"
 rm -f "$OUT/../build_spacewars.o"
 echo "Built $OUT/"
