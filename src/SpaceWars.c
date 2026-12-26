@@ -42,6 +42,18 @@ int bomb_shots = 5;   //how many shots the bomb fires. Each one can kill one ali
 int bomb_angle = 60;  //how wide the cone of shots is, in degrees
 int max_bombs = 1;    //how many bombs the player can carry
 
+#define BOSS_HEALTH 30
+#define BOSS_REWARD 1000
+#define MAX_BOSS_SHOTS 120
+#define BOSS_SHOT_SPEED 4
+#define BOSS_FRAMES 12        //the blades look the same after a sixth of a turn, so 12 pictures of them, 5 degrees apart, make a full spin
+#define BOSS_FRAME_DEGREES 5
+#define BOSS_WARNING_FRAMES 150
+#define BOSS_DYING_FRAMES 110
+#define BOSS_RAGE_FRAMES 80   //when it gets angry, it stops firing for this long, so its old shots clear before the new pattern starts
+#define BOSS_ITEM_TIME 3      //pickups come faster during the fight, because the player needs the ammo
+int boss_time = 120;          //how many seconds into the game the boss arrives
+
 
 typedef enum alien_kind {shooter, charger, stalker} alien_kind; //type of alien
 
@@ -89,6 +101,7 @@ typedef struct alien_data {
     enum alien_kind kind;   //a kind of alien
     int x, y;               //an x and y location
     int dx, dy;             //an x and y movement            
+    bool leaving;           //is it flying off to make way for the boss?
     bullet alien_bullet[MAX_BULLETS]; //some aliens fire multiple bullets
     int bullet_cooldown;    //the delay between shots
     int spawn_time;         //the delay before they spawn
@@ -112,6 +125,34 @@ typedef struct player_data {
 
 } player_data;
 
+typedef enum boss_state {boss_waiting, boss_warning, boss_arriving, boss_fighting, boss_dying, boss_beaten} boss_state;
+
+typedef struct boss_shot {
+//
+// The boss fires in every direction, so its shots need more exact positions than a bullet has
+//
+    bool active;
+    float x, y;
+    float dx, dy;
+} boss_shot;
+
+typedef struct boss_data {
+//
+// The boss: blades that spin around an eye, firing a spiral of shots
+//
+    enum boss_state state;
+    bitmap blades[BOSS_FRAMES];     //the blades at each angle
+    int x, y;                       //the middle of the boss
+    int dx;                         //an x movement
+    int health;
+    int frames;                     //how many frames it has been in this state for
+    int hurt_frames;                //how many more frames to flash for after being hit
+    int rage_frames;                //how many more frames until it fires again after getting angry
+    int touch_frames;               //how many more frames until touching it can hurt the player again
+    float angle;                    //how far round the blades are, in degrees
+    boss_shot shots[MAX_BOSS_SHOTS];
+} boss_data;
+
 typedef struct high_score{
 //to record high scores.
 
@@ -134,6 +175,7 @@ typedef struct game_data {
     alien_data aliens[MAX_ALIENS];      // There is an array of aliens
     item_data items;                    // Items spawn with aid the player
     bomb_data bomb;                     // The shots and flash from the last bomb to go off
+    boss_data boss;                     // There is one boss
     timer game_time;                     // Keeps track over overall game time
     timer score_timer;                  //this is used to increase the players score as time passes. This one will be reset each time the score is incrememted.
     high_score high_scores[MAX_HIGH_SCORES];
@@ -166,6 +208,12 @@ void load_resources()
     load_bitmap_named("bomb_lit", "bomb_lit.png");
     load_bitmap_named("bombshot", "bombshot.png");
     load_bitmap_named("blast", "blast.png");
+    load_bitmap_named("boss", "boss@2x.png");
+    load_bitmap_named("boss_eye", "boss_eye@2x.png");
+    load_bitmap_named("boss_eye_angry", "boss_eye_angry@2x.png");
+    load_bitmap_named("boss_eye_hit", "boss_eye_hit@2x.png");
+    load_bitmap_named("boss_pupil", "boss_pupil@2x.png");
+    load_bitmap_named("boss_shot", "boss_shot@2x.png");
 
     load_bitmap_named("gameover", "gameover@2x.png");
 
@@ -176,6 +224,7 @@ void load_resources()
     load_sound_effect_named("shield_active", "shield_active.wav");
     load_sound_effect_named("shield_impact", "shield_impact.wav");
     load_sound_effect_named("game_over", "game_over.wav");
+    load_sound_effect_named("alarm", "alarm.wav");
 }
 
 
@@ -243,6 +292,7 @@ alien_data random_alien()
     alien_data result;
 
     result.alive = false;
+    result.leaving = false;
 
     result.kind = (alien_kind) random_alien_kind();
     result.bmp = alien_bitmap(result.kind);
@@ -375,6 +425,38 @@ void setup_bomb(bomb_data *bomb)
     }
 }
 
+void setup_boss(boss_data *boss)
+//the boss waits until its time comes
+{
+    int i;
+    static bitmap blades[BOSS_FRAMES]; //only made once, however many games get played
+
+    boss->state = boss_waiting;
+    boss->x = screen_width()/2;
+    boss->y = -bitmap_height(bitmap_named("boss"));
+    boss->dx = 2;
+    boss->health = BOSS_HEALTH;
+    boss->frames = 0;
+    boss->hurt_frames = 0;
+    boss->rage_frames = 0;
+    boss->touch_frames = 0;
+    boss->angle = 0;
+
+    for (i = 0; i < BOSS_FRAMES; i++)
+    {
+        if (!blades[i])
+        {
+            blades[i] = rotate_scale_bitmap(bitmap_named("boss"), i * BOSS_FRAME_DEGREES, 1);
+        }
+        boss->blades[i] = blades[i];
+    }
+
+    for (i = 0; i < MAX_BOSS_SHOTS; i++)
+    {
+        boss->shots[i].active = false;
+    }
+}
+
 void setup_game(game_data *game)
 //
 // Initialise the game data
@@ -389,6 +471,7 @@ void setup_game(game_data *game)
     setup_aliens(game->aliens);
     random_item(&game->items);
     setup_bomb(&game->bomb);
+    setup_boss(&game->boss);
     setup_player(&game->player);
    
 }
@@ -641,6 +724,96 @@ void draw_bomb(bomb_data bomb)
     }
 }
 
+bool boss_is_here(const boss_data *boss)
+//is the boss taking over the screen? No normal aliens while it is
+{
+    return boss->state != boss_waiting && boss->state != boss_beaten;
+}
+
+bool boss_is_angry(const boss_data *boss)
+{
+    return boss->health <= BOSS_HEALTH/2;
+}
+
+bitmap boss_blades(const boss_data *boss)
+//the picture of the blades that is closest to their angle
+{
+    int frame = (int) floor(boss->angle / BOSS_FRAME_DEGREES) % BOSS_FRAMES;
+
+    if (frame < 0) //the angle goes negative when it spins the other way
+    {
+        frame += BOSS_FRAMES;
+    }
+
+    return boss->blades[frame];
+}
+
+void draw_centred(bitmap bmp, float x, float y)
+{
+    draw_bitmap(bmp, x - bitmap_width(bmp)/2, y - bitmap_height(bmp)/2);
+}
+
+void draw_boss(const boss_data *boss, const player_data *player)
+//render the boss, its shots and its health
+{
+    int i;
+    float look_x, look_y, distance;
+
+    if (boss->state == boss_warning)
+    {
+        if ((boss->frames / 20) % 2 == 0)
+        {
+            draw_text("WARNING", ColorRed, load_font("retro.ttf", 60), 295, 230);
+        }
+    }
+    else if (boss_is_here(boss))
+    {
+        draw_centred(boss_blades(boss), boss->x, boss->y);
+
+        if (boss->hurt_frames > 0 || (boss->state == boss_dying && (boss->frames / 5) % 2 == 0))
+        {
+            draw_centred(bitmap_named("boss_eye_hit"), boss->x, boss->y);
+        }
+        else
+        {
+            draw_centred(bitmap_named(boss_is_angry(boss) ? "boss_eye_angry" : "boss_eye"), boss->x, boss->y);
+        }
+
+        //the eye follows the player
+        look_x = player->x + bitmap_width(player->bmp)/2 - boss->x;
+        look_y = player->y + bitmap_height(player->bmp)/2 - boss->y;
+        distance = sqrt(look_x * look_x + look_y * look_y) + 1;
+        draw_centred(bitmap_named("boss_pupil"), boss->x + look_x / distance * 17, boss->y + look_y / distance * 17);
+
+        if (boss->state == boss_dying)
+        {
+            //it goes up in a string of blasts
+            for (i = 0; i < 3; i++)
+            {
+                draw_centred(bitmap_named("blast"), boss->x + (((boss->frames / 7 + 1) * (i * 53 + 71)) % 180) - 90, boss->y + (((boss->frames / 7 + 1) * (i * 37 + 97)) % 180) - 90);
+            }
+        }
+        else
+        {
+            fill_rectangle(ColorGrey, 248, 8, 304, 16);
+            fill_rectangle(ColorBlack, 250, 10, 300, 12);
+            fill_rectangle(ColorRed, 250, 10, 300 * boss->health / BOSS_HEALTH, 12);
+        }
+    }
+    else if (boss->state == boss_beaten && boss->frames < 150)
+    {
+        draw_text("+1000", ColorYellow, load_font("retro.ttf", 60), 325, 230);
+    }
+
+    for (i = 0; i < MAX_BOSS_SHOTS; i++)
+    {
+        if (boss->shots[i].active)
+        {
+            draw_centred(bitmap_named("boss_shot"), boss->shots[i].x, boss->shots[i].y);
+        }
+    }
+}
+
 void draw_aliens(alien_data alien)
 //render aliens that have spawned
 {
@@ -692,6 +865,8 @@ void draw_game(const game_data *game)
     {    
             draw_aliens(game->aliens[i]);
     }
+
+    draw_boss(&game->boss, &game->player);
 
     draw_text("Score: ",  ColorYellow, load_font("retro.ttf", 24), 0, 0);
     draw_text(strscore, ColorYellow, load_font("retro.ttf", 24), 90, 0);
@@ -909,6 +1084,163 @@ void update_stalker(alien_data *stalker, const player_data *player)
 
 }
 
+void update_leaving_alien(alien_data *alien)
+//normal aliens fly off the top of the screen when the boss is coming. Any bullets they have already fired keep going.
+{
+    int i;
+
+    if (alien->alive)
+    {
+        alien->y -= 12;
+        if (offscreen(alien->bmp, alien->x, alien->y))
+        {
+            kill_alien(alien);
+        }
+    }
+
+    for (i = 0; i < MAX_BULLETS; i++)
+    {
+        update_bullet(&alien->alien_bullet[i], false);
+    }
+}
+
+void start_boss(game_data *game)
+//sound the alarm, clear the screen of aliens, and stop the clocks so that the waves carry on from here after the fight
+{
+    int i;
+
+    game->boss.state = boss_warning;
+    game->boss.frames = 0;
+    pause_timer(game->game_time);
+
+    for (i = 0; i < MAX_ALIENS; i++)
+    {
+        pause_timer(game->aliens[i].alien_timer);
+        game->aliens[i].leaving = true;
+    }
+
+    play_sound_effect_named("alarm");
+}
+
+void finish_boss(game_data *game)
+//the player has won: hand out the reward and bring the normal aliens back
+{
+    int i;
+
+    game->boss.state = boss_beaten;
+    game->boss.frames = 0;
+    game->score += BOSS_REWARD;
+    game->player.shield += 1;
+    play_sound_effect_named("shield_active");
+    resume_timer(game->game_time);
+
+    for (i = 0; i < MAX_ALIENS; i++)
+    {
+        resume_timer(game->aliens[i].alien_timer);
+        game->aliens[i].leaving = false;
+    }
+}
+
+void fire_boss_shot(boss_data *boss, float degrees)
+//fire a shot from the edge of the eye
+{
+    int i;
+    float dx = cos(degrees * DEGREES_TO_RADIANS);
+    float dy = sin(degrees * DEGREES_TO_RADIANS);
+
+    for (i = 0; i < MAX_BOSS_SHOTS; i++)
+    {
+        if (!boss->shots[i].active)
+        {
+            boss->shots[i].active = true;
+            boss->shots[i].x = boss->x + dx * 50;
+            boss->shots[i].y = boss->y + dy * 50;
+            boss->shots[i].dx = dx * BOSS_SHOT_SPEED;
+            boss->shots[i].dy = dy * BOSS_SHOT_SPEED;
+            break;
+        }
+    }
+}
+
+void update_boss(boss_data *boss)
+//move the boss and fire its spirals. The gaps between the shots have to stay wide enough for the player's ship.
+{
+    int i;
+    int arms = 2;           //how many spirals at once
+    int delay_frames = 8;   //how many frames between shots
+    float spin = 3;         //how many degrees it turns each frame
+
+    if (boss_is_angry(boss)) //it turns the other way and adds another spiral
+    {
+        arms = 3;
+        delay_frames = 10;
+        spin = -2.4;
+    }
+
+    boss->frames ++;
+    if (boss->hurt_frames > 0) boss->hurt_frames --;
+    if (boss->rage_frames > 0) boss->rage_frames --;
+    if (boss->touch_frames > 0) boss->touch_frames --;
+
+    switch (boss->state)
+    {
+        case boss_warning:
+            if (boss->frames > BOSS_WARNING_FRAMES)
+            {
+                boss->state = boss_arriving;
+                boss->frames = 0;
+            }
+        break;
+        case boss_arriving:
+            boss->angle += spin;
+            boss->y += 3;
+            if (boss->y >= 160)
+            {
+                boss->state = boss_fighting;
+                boss->frames = 0;
+            }
+        break;
+        case boss_fighting:
+            boss->angle += spin;
+            boss->x += boss->dx;
+            boss->y = 160 + round(sin(boss->frames * 0.03) * 25);
+            if (boss->x < 150 || boss->x > screen_width() - 150)
+            {
+                boss->dx = -boss->dx;
+            }
+            if (boss->frames % delay_frames == 0 && boss->rage_frames == 0)
+            {
+                for (i = 0; i < arms; i++)
+                {
+                    fire_boss_shot(boss, boss->angle + i * 360 / arms);
+                }
+            }
+        break;
+        case boss_dying:
+            boss->angle += spin * 3;
+            if (boss->frames % 25 == 1)
+            {
+                play_sound_effect_named("explosion");
+            }
+        break;
+        default:
+        break;
+    }
+
+    for (i = 0; i < MAX_BOSS_SHOTS; i++)
+    {
+        if (boss->shots[i].active)
+        {
+            boss->shots[i].x += boss->shots[i].dx;
+            boss->shots[i].y += boss->shots[i].dy;
+            if (offscreen(bitmap_named("boss_shot"), boss->shots[i].x, boss->shots[i].y))
+            {
+                boss->shots[i].active = false;
+            }
+        }
+    }
+}
+
 void update_aliens(alien_data *alien, player_data *player)
 //depending on what kind of alien is passed in, call the relevant procedure for that alien to update it.
 {
@@ -930,13 +1262,36 @@ void update_aliens(alien_data *alien, player_data *player)
 
 }
 
-void update_items(item_data *item)
+void spawn_boss_fight_item(item_data *item)
+//during the boss fight, most pickups are ammo, and they drift across below the boss where the player can reach them
+{
+    if (rnd_upto(4) > 0)
+    {
+        item->kind = ammo;
+        item->bmp = item_bitmap(ammo);
+    }
+    item->active = true;
+    item->x = 100 + rnd_upto(screen_width() - 200);
+    item->y = screen_height()/2 + 40 + rnd_upto(200);
+    item->dx = item->x < screen_width()/2 ? 1 : -1;
+    item->dy = 0;
+    reset_timer(item->item_timer);
+}
+
+void update_items(item_data *item, bool boss_fight)
 //If i decide to add more than 2 powerups, use case statement instead of if.
 {
 
     if(!item->active)
     {
-        if(timer_ticks(item->item_timer)/1000 > item->spawn_time)
+        if (boss_fight)
+        {
+            if (timer_ticks(item->item_timer)/1000 > BOSS_ITEM_TIME)
+            {
+                spawn_boss_fight_item(item);
+            }
+        }
+        else if(timer_ticks(item->item_timer)/1000 > item->spawn_time)
         {
             item->active = true;
             item->x = rnd_upto(screen_width());
@@ -1026,7 +1381,7 @@ void check_alien_collision(alien_data *alien, player_data *player, int *score, t
 {
     int i;
 
-    if (alien_hit_player(alien, player) && alien->alive)
+    if (alien_hit_player(alien, player) && alien->alive && !alien->leaving)
     //only kill the player if the shield isn't active, otherwise just deactivate the shield.
     {
         if(player->shield > 0)
@@ -1094,6 +1449,97 @@ void check_bomb_collision(alien_data *alien, bomb_data *bomb, int *score)
             kill_alien(alien);
             *score += 50;
             bomb->shots[i].active = false;
+        }
+    }
+}
+
+void hurt_player(player_data *player)
+//only kill the player if the shield isn't active, otherwise just deactivate the shield.
+{
+    if (player->shield > 0)
+    {
+        play_sound_effect_named("shield_impact");
+        player->shield --;
+    }
+    else
+    {
+        kill_player(player);
+    }
+}
+
+bool boss_touches(const boss_data *boss, bitmap bmp, int x, int y)
+//
+// Is this bitmap touching the boss's blades or eye?
+//
+{
+    bitmap blades = boss_blades(boss);
+    bitmap eye = bitmap_named("boss_eye");
+
+    return bitmap_collision(blades, boss->x - bitmap_width(blades)/2, boss->y - bitmap_height(blades)/2, bmp, x, y)
+        || bitmap_collision(eye, boss->x - bitmap_width(eye)/2, boss->y - bitmap_height(eye)/2, bmp, x, y);
+}
+
+void hit_boss(boss_data *boss, bullet shots[], int count)
+//
+// Each of the player's shots that has hit the boss is used up and takes one off its health
+//
+{
+    int i;
+
+    for (i = 0; i < count; i++)
+    {
+        if (shots[i].active && boss->health > 0 && boss_touches(boss, shots[i].bmp, shots[i].x, shots[i].y))
+        {
+            shots[i].active = false;
+            boss->health --;
+            boss->hurt_frames = 4;
+            play_sound_effect_named("shield_impact");
+
+            if (boss->health == BOSS_HEALTH/2) //boss_is_angry() from here on
+            {
+                boss->rage_frames = BOSS_RAGE_FRAMES;
+                play_sound_effect_named("alarm");
+            }
+        }
+    }
+}
+
+void check_boss_collision(boss_data *boss, player_data *player, bomb_data *bomb)
+//
+// Check collisions between the boss, its shots, the player and the player's shots
+//
+{
+    int i;
+    bitmap shot = bitmap_named("boss_shot");
+
+    if (boss->state == boss_arriving || boss->state == boss_fighting)
+    {
+        hit_boss(boss, player->player_bullet, MAX_BULLETS);
+        hit_boss(boss, bomb->shots, MAX_BOMB_SHOTS);
+
+        if (boss->health <= 0)
+        {
+            boss->state = boss_dying;
+            boss->frames = 0;
+            for (i = 0; i < MAX_BOSS_SHOTS; i++)
+            {
+                boss->shots[i].active = false;
+            }
+        }
+        else if (boss->touch_frames == 0 && boss_touches(boss, player->bmp, player->x, player->y))
+        {
+            hurt_player(player);
+            boss->touch_frames = 60; //a second to get away before it hurts again
+        }
+    }
+
+    for (i = 0; i < MAX_BOSS_SHOTS; i++)
+    {
+        if (player->alive && boss->shots[i].active
+            && bitmap_collision(player->bmp, player->x, player->y, shot, boss->shots[i].x - bitmap_width(shot)/2, boss->shots[i].y - bitmap_height(shot)/2))
+        {
+            boss->shots[i].active = false;
+            hurt_player(player);
         }
     }
 }
@@ -1171,18 +1617,36 @@ void update_game(game_data *game)
     {
         check_alien_collision(&game->aliens[i], &game->player, &game->score, game->game_time);
         check_bomb_collision(&game->aliens[i], &game->bomb, &game->score);
-        update_aliens(&game->aliens[i], &game->player);
+        if (game->aliens[i].leaving)
+        {
+            update_leaving_alien(&game->aliens[i]);
+        }
+        else
+        {
+            update_aliens(&game->aliens[i], &game->player);
+        }
        
     }
 
-    update_items(&game->items);
+    if (game->boss.state == boss_waiting && timer_ticks(game->game_time)/1000 >= boss_time)
+    {
+        start_boss(game);
+    }
+    update_boss(&game->boss);
+    check_boss_collision(&game->boss, &game->player, &game->bomb);
+    if (game->boss.state == boss_dying && game->boss.frames > BOSS_DYING_FRAMES)
+    {
+        finish_boss(game);
+    }
+
+    update_items(&game->items, game->boss.state == boss_arriving || game->boss.state == boss_fighting);
     check_item_collision(&game->items, &game->player, &game->score);
 
     //increase score increment each second the player survives if a new wave is reached:
     //(the score timer has to pass more than SCORE_TIME_DELAY whole seconds, so points come every 2 seconds)
   
 
-    if( timer_ticks(game->game_time)/1000 >= 120)
+    if( timer_ticks(game->game_time)/1000 >= 120 && !boss_is_here(&game->boss))
     {
         game->wave = 4;
         if(timer_ticks(game->score_timer)/1000 > SCORE_TIME_DELAY)

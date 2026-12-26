@@ -79,10 +79,12 @@ color color_black(void);
 color color_white(void);
 color color_grey(void);
 color color_yellow(void);
+color color_red(void);
 #define ColorBlack  color_black()
 #define ColorWhite  color_white()
 #define ColorGrey   color_grey()
 #define ColorYellow color_yellow()
+#define ColorRed    color_red()
 
 /* Images */
 bitmap load_bitmap_named(const char *name, const char *filename);
@@ -91,6 +93,10 @@ int32_t bitmap_width(bitmap bmp);
 int32_t bitmap_height(bitmap bmp);
 void draw_bitmap(bitmap src, float x, float y);
 void draw_bitmap_named(const char *name, float x, float y);
+bitmap rotate_scale_bitmap(bitmap src, float degRot, float scale);
+
+/* Shapes */
+void fill_rectangle(color clr, float xPos, float yPos, int32_t width, int32_t height);
 
 /* Physics */
 bool bitmap_collision(bitmap bmp1, int32_t x1, int32_t y1, bitmap bmp2, int32_t x2, int32_t y2);
@@ -122,6 +128,8 @@ bool sound_effect_playing(sound_effect effect);
 timer create_timer(void);
 void start_timer(timer toStart);
 void reset_timer(timer tmr);
+void pause_timer(timer toPause);
+void resume_timer(timer toUnpause);
 uint32_t timer_ticks(timer toGet);
 
 /* Utilities */

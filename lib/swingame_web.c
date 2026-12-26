@@ -29,7 +29,9 @@ EM_JS(int, js_image_width, (int id), { return SG.imageWidth(id); });
 EM_JS(int, js_image_height, (int id), { return SG.imageHeight(id); });
 EM_JS(void, js_image_mask, (int id, unsigned char *dst), { SG.imageMask(id, dst); });
 EM_JS(void, js_draw_image, (int id, float x, float y), { SG.drawImage(id, x, y); });
+EM_JS(int, js_rotate_image, (int id, float degrees, float scale), { return SG.rotateImage(id, degrees, scale); });
 EM_JS(void, js_clear, (uint32_t c), { SG.clear(c); });
+EM_JS(void, js_fill_rect, (uint32_t c, float x, float y, int w, int h), { SG.fillRect(c, x, y, w, h); });
 EM_JS(int, js_load_font, (const char *file, int size), {
     return SG.loadFont(UTF8ToString(file), size);
 });
@@ -190,20 +192,13 @@ color color_black(void)  { return 0xFF000000; }
 color color_white(void)  { return 0xFFFFFFFF; }
 color color_grey(void)   { return 0xFF808080; }
 color color_yellow(void) { return 0xFFFFFF00; }
+color color_red(void)    { return 0xFFFF0000; }
 
 /* ------------------------------------------------------------------ images */
 
-bitmap load_bitmap_named(const char *name, const char *filename)
+static bitmap add_bitmap(const char *name, int id)
 {
-    struct _bitmap_data *b;
-    int id = js_image_id(base_name(filename));
-
-    if (id < 0 || bitmap_count >= MAX_RESOURCES)
-    {
-        emscripten_log(EM_LOG_WARN, "SwinGame: could not load bitmap %s (%s)", name, filename);
-        return NULL;
-    }
-    b = &bitmaps[bitmap_count++];
+    struct _bitmap_data *b = &bitmaps[bitmap_count++];
     strncpy(b->name, name, sizeof(b->name) - 1);
     b->id = id;
     b->width = js_image_width(id);
@@ -211,6 +206,26 @@ bitmap load_bitmap_named(const char *name, const char *filename)
     b->solid = malloc((size_t)b->width * b->height);
     js_image_mask(id, b->solid);
     return b;
+}
+
+bitmap load_bitmap_named(const char *name, const char *filename)
+{
+    int id = js_image_id(base_name(filename));
+
+    if (id < 0 || bitmap_count >= MAX_RESOURCES)
+    {
+        emscripten_log(EM_LOG_WARN, "SwinGame: could not load bitmap %s (%s)", name, filename);
+        return NULL;
+    }
+    return add_bitmap(name, id);
+}
+
+/* A new bitmap, turned clockwise around its middle and resized. This one
+   stays the size of the original times scale, so its corners can get cut off. */
+bitmap rotate_scale_bitmap(bitmap src, float degRot, float scale)
+{
+    if (!src || bitmap_count >= MAX_RESOURCES) return NULL;
+    return add_bitmap("", js_rotate_image(src->id, degRot, scale));
 }
 
 bitmap bitmap_named(const char *name)
@@ -241,6 +256,11 @@ void draw_bitmap(bitmap src, float x, float y)
 void draw_bitmap_named(const char *name, float x, float y)
 {
     draw_bitmap(bitmap_named(name), x, y);
+}
+
+void fill_rectangle(color clr, float xPos, float yPos, int32_t width, int32_t height)
+{
+    js_fill_rect(clr, xPos, yPos, width, height);
 }
 
 /* ------------------------------------------------------------------ physics */
@@ -403,6 +423,25 @@ void reset_timer(timer tmr)
 {
     tmr->paused_ticks = 0;
     tmr->start_ticks = get_ticks();
+}
+
+void pause_timer(timer toPause)
+{
+    if (toPause->started && !toPause->paused)
+    {
+        toPause->paused_ticks = get_ticks() - toPause->start_ticks;
+        toPause->paused = true;
+    }
+}
+
+void resume_timer(timer toUnpause)
+{
+    if (toUnpause->paused)
+    {
+        toUnpause->start_ticks = get_ticks() - toUnpause->paused_ticks;
+        toUnpause->paused = false;
+        toUnpause->paused_ticks = 0;
+    }
 }
 
 uint32_t timer_ticks(timer toGet)

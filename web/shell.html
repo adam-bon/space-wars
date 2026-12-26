@@ -161,7 +161,11 @@
   }
 
   var Module = {
-    onRuntimeInitialized: function () { gameReady = true; if (TEST) tuneBomb(); },
+    onRuntimeInitialized: function () {
+      gameReady = true;
+      if (TEST) tuneBomb();
+      if (TEST && /[?&]boss\b/.test(location.search)) Module._set_boss_time(5);
+    },
     canvas: document.getElementById('canvas'),
     print: function (t) { console.log(t); },
     printErr: function (t) { console.warn(t); },

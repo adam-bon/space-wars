@@ -135,6 +135,28 @@ SG.clear = function (c) {
   ctx.fillRect(0, 0, SG.w, SG.h);
 };
 
+SG.fillRect = function (c, x, y, w, h) {
+  SG.ctx.fillStyle = SG.css(c);
+  SG.ctx.fillRect(Math.round(x), Math.round(y), w, h);
+};
+
+// Makes a turned and resized copy of an image, and returns its id.
+SG.rotateImage = function (id, degrees, scale) {
+  var img = SG.images[id];
+  var c = document.createElement('canvas');
+  c.width = Math.round(img.width * scale);
+  c.height = Math.round(img.height * scale);
+  var cx = c.getContext('2d');
+  cx.imageSmoothingQuality = 'high';
+  cx.translate(c.width / 2, c.height / 2);
+  cx.rotate(degrees * Math.PI / 180);
+  cx.scale(scale, scale);
+  cx.drawImage(img, -img.width / 2, -img.height / 2);
+  SG.images.push(c);
+  SG.imageDensity.push(SG.imageDensity[id]);
+  return SG.images.length - 1;
+};
+
 // An image's size in game pixels.
 SG.imageWidth = function (id) { return Math.round(SG.images[id].width / SG.imageDensity[id]); };
 SG.imageHeight = function (id) { return Math.round(SG.images[id].height / SG.imageDensity[id]); };
