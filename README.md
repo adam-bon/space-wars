@@ -4,7 +4,7 @@ A top-down space shooter I wrote in C for a uni assignment at Swinburne (COS6000
 
 **Play it:** https://adam-bon.github.io/space-wars/
 
-Move with the mouse, click to fire, <kbd>Alt</kbd>+<kbd>Enter</kbd> for full screen, <kbd>Esc</kbd> to go back to the menu. Shooters fly in from the sides and fire at you, chargers dive down the screen, and stalkers home in on you. Pick up ammo and shields as they drift past. A blinking bomb goes off as soon as you touch it and sprays a cone of shots up the screen, so wait until there's something above it. The wave goes up at 25 seconds, 1 minute and 2 minutes, and so do the points you earn for staying alive.
+Move with the mouse, click to fire, <kbd>Alt</kbd>+<kbd>Enter</kbd> for full screen, <kbd>Esc</kbd> to go back to the menu. Shooters fly in from the sides and fire at you, chargers dive down the screen, and stalkers home in on you. Pick up ammo and shields as they drift past. Grab a blinking bomb and you can set it off with a right click or <kbd>Space</kbd> (or the button on a touch screen), which sprays a cone of shots up the screen. You can only carry one at a time. The wave goes up at 25 seconds, 1 minute and 2 minutes, and so do the points you earn for staying alive.
 
 ## Running it in a browser
 

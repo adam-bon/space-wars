@@ -43,6 +43,17 @@
   #overlay button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
   #bar { width: 0; height: 3px; background: var(--lime); transition: width 0.15s; }
   #barwrap { width: 240px; height: 3px; background: var(--line); }
+  /* Touch screens have no right click or space bar, so they get a bomb button. */
+  #bomb { display: none; }
+  @media (hover: none) and (pointer: coarse) {
+    #bomb {
+      display: block; width: min(800px, 100%); margin-top: 10px; padding: 16px; font: 20px "Retro", monospace;
+      color: #000; background: var(--lime); border: 0; border-radius: 4px;
+      touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+    }
+    #bomb:active { background: #fff; }
+    #stage #bomb { position: absolute; right: 16px; bottom: 16px; width: auto; padding: 22px 18px; }
+  }
   .controls { width: min(800px, 100%); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 20px; margin-top: 12px; color: var(--dim); font-size: 13px; }
   .controls kbd { font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--fg); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 3px; padding: 1px 5px; }
   .controls .buttons { display: flex; gap: 8px; }
@@ -65,8 +76,8 @@
   <div class="meta">C &middot; SwinGame &middot; 2017</div>
 </header>
 
-<div id="stage">
-  <canvas id="canvas" width="800" height="600" oncontextmenu="event.preventDefault()"></canvas>
+<div id="stage" oncontextmenu="event.preventDefault()">
+  <canvas id="canvas" width="800" height="600"></canvas>
   <div id="overlay">
     <div class="title">SPACE WARS</div>
     <div class="msg" id="msg">Loading&hellip;</div>
@@ -75,8 +86,10 @@
   </div>
 </div>
 
+<button id="bomb" type="button">Bomb</button>
+
 <div class="controls">
-  <div>Move <kbd>mouse</kbd> &nbsp; Fire <kbd>click</kbd> &nbsp; Full screen <kbd>Alt</kbd>+<kbd>Enter</kbd> &nbsp; Menu <kbd>Esc</kbd></div>
+  <div>Move <kbd>mouse</kbd> &nbsp; Fire <kbd>click</kbd> &nbsp; Bomb <kbd>right click</kbd> or <kbd>Space</kbd> &nbsp; Full screen <kbd>Alt</kbd>+<kbd>Enter</kbd> &nbsp; Menu <kbd>Esc</kbd></div>
   <div class="buttons">
     <button id="mute" type="button">Sound: on</button>
     <button id="fs" type="button">Full screen</button>
@@ -88,6 +101,7 @@
   <label>Bombs: <output></output>% of pickups <input type="range" min="0" max="100" step="5" value="20"></label>
   <label>Shots per bomb: <output></output> <input type="range" min="1" max="15" value="5"></label>
   <label>Cone width: <output></output>&deg; <input type="range" min="0" max="120" step="5" value="60"></label>
+  <label>Most you can carry: <output></output> <input type="range" min="1" max="5" value="1"></label>
 </div>
 
 <div class="about">
@@ -133,7 +147,7 @@
       s.parentNode.querySelector('output').textContent = s.value;
       return +s.value;
     });
-    if (gameReady) Module._tune_bomb(values[0], values[1], values[2]);
+    if (gameReady) Module._tune_bomb(values[0], values[1], values[2], values[3]);
   }
   if (TEST) {
     document.querySelector('header .meta').textContent = 'TEST VERSION';
@@ -196,6 +210,20 @@
       showMessage('SPACE WARS', 'The game stopped unexpectedly (' + what + '). Reload the page to try again.');
     },
   };
+
+  // The bomb button acts as the space bar. Its touches are kept from the game,
+  // which would otherwise fly the ship towards them.
+  var bomb = document.getElementById('bomb');
+  ['pointerdown', 'pointermove', 'pointerup'].forEach(function (type) {
+    bomb.addEventListener(type, function (e) { e.stopPropagation(); });
+  });
+  bomb.addEventListener('pointerdown', function () { SG.tapKey(32); });
+  // In full screen only what's inside the stage shows, so it moves in and out.
+  document.addEventListener('fullscreenchange', function () {
+    var stage = document.getElementById('stage');
+    if (document.fullscreenElement) stage.appendChild(bomb);
+    else stage.after(bomb);
+  });
 
   document.getElementById('mute').onclick = function () {
     SG.setMuted(!SG.muted);

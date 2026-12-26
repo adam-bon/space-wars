@@ -32,7 +32,7 @@
 #define MAX_ALIENS 20 //<-MUST be divisible by 4!
 #define MAX_ITEMS 2
 #define MAX_ALIEN_BULLET_SPEED 3
-#define MAX_BOMB_SHOTS 15
+#define MAX_BOMB_SHOTS 45 //enough for three of the biggest bombs in the air at once
 #define BLAST_FRAMES 12 //how long the bomb's flash stays on screen
 #define DEGREES_TO_RADIANS 0.0174532925
 
@@ -40,6 +40,7 @@
 int bomb_chance = 20; //out of every 100 pickups, how many are bombs
 int bomb_shots = 5;   //how many shots the bomb fires. Each one can kill one alien, so 5 is worth the same as an ammo pickup
 int bomb_angle = 60;  //how wide the cone of shots is, in degrees
+int max_bombs = 1;    //how many bombs the player can carry
 
 
 typedef enum alien_kind {shooter, charger, stalker} alien_kind; //type of alien
@@ -72,7 +73,7 @@ typedef struct bullet {
 
 typedef struct bomb_data {
 //
-// When the player touches a bomb pickup, it goes off and sprays a cone of shots up the screen
+// When the player sets off a bomb, it sprays a cone of shots up the screen
 //
     bullet shots[MAX_BOMB_SHOTS];
     int blast_x, blast_y;   //where it went off
@@ -105,6 +106,8 @@ typedef struct player_data {
     bitmap bmp;                         //the player's bitmap
     bullet player_bullet[MAX_BULLETS];  //players can fire an array of bullets           
     int shield;                         //how many shields are active
+    int bombs;                          //how many bombs the player is carrying
+    bool bomb_key_held;                 //was the bomb key already down last frame?
     bool alive;                         //is the player alive?
 
 } player_data;
@@ -348,6 +351,8 @@ void setup_player(player_data *player)
     player->y = screen_height() - bitmap_height(player->bmp);
     player->ammo = 5;
     player->shield = 0;
+    player->bombs = 0;
+    player->bomb_key_held = false;
 
     for (i = 0; i < MAX_BULLETS; i++)
     {
@@ -476,7 +481,47 @@ void fire_player_bullet(bullet b[], player_data *player)
    }
 }
 
-void handle_input(player_data *player)
+void fire_bomb(bomb_data *bomb, player_data *player)
+//sets off a bomb at the nose of the ship: a cone of shots up the screen, spread evenly from one edge of the cone to the other
+{
+    int i;
+    int fired = 0;
+    int x = player->x + bitmap_width(player->bmp)/2;
+    int y = player->y;
+    double angle;
+
+    if (player->bombs > 0)
+    {
+        player->bombs --;
+
+        for (i = 0; i < MAX_BOMB_SHOTS && fired < bomb_shots; i++)
+        {
+            if (!bomb->shots[i].active)
+            {
+                angle = 0; //straight up
+                if (bomb_shots > 1)
+                {
+                    angle = (-bomb_angle / 2.0 + (double) bomb_angle * fired / (bomb_shots - 1)) * DEGREES_TO_RADIANS;
+                }
+
+                bomb->shots[i].active = true;
+                bomb->shots[i].x = x - bitmap_width(bomb->shots[i].bmp)/2;
+                bomb->shots[i].y = y - bitmap_height(bomb->shots[i].bmp)/2;
+                bomb->shots[i].dx = round(sin(angle) * BULLET_SPEED);
+                bomb->shots[i].dy = round(cos(angle) * BULLET_SPEED);
+                fired ++;
+            }
+        }
+
+        bomb->blast_x = x;
+        bomb->blast_y = y;
+        bomb->blast_frames = BLAST_FRAMES;
+
+        play_sound_effect_named("explosion");
+    }
+}
+
+void handle_input(player_data *player, bomb_data *bomb)
 {
 //if the mouse is on the screen, set the player position to the mouse, otherwise limit it to the edge of the screen. Without this, that player can
 //hide half of their ship off the screen to dodge bullets    
@@ -521,6 +566,13 @@ void handle_input(player_data *player)
     {
         fire_player_bullet(player->player_bullet, player);
     }
+
+    //right click or space sets off a bomb. Holding space down only sets off one.
+    if (mouse_clicked(RIGHT_BUTTON) || (key_down(VK_SPACE) && !player->bomb_key_held))
+    {
+        fire_bomb(bomb, player);
+    }
+    player->bomb_key_held = key_down(VK_SPACE);
 
     if( ( key_down(VK_RALT) || key_down(VK_LALT) ) && key_down(VK_RETURN) )
     //allow toggle of full screen with ALT + ENTER
@@ -618,6 +670,7 @@ void draw_game(const game_data *game)
     char strwave[12];
     char strammo[12];
     char strshield[12];
+    char strbombs[12];
 
     //sprintf converts integers in the game data struct to strings and stores them in the array of character variables declared above.
     //we can them use them to draw text to the GUI as per below.
@@ -626,6 +679,7 @@ void draw_game(const game_data *game)
     sprintf(strwave, "%d", game->wave);
     sprintf(strammo, "%d", game->player.ammo);
     sprintf(strshield, "%d", game->player.shield);
+    sprintf(strbombs, "%d", game->player.bombs);
     
     clear_screen_to(ColorBlack);
     draw_bitmap_named("background", 0,0);
@@ -643,6 +697,8 @@ void draw_game(const game_data *game)
     draw_text(strscore, ColorYellow, load_font("retro.ttf", 24), 90, 0);
     
     //draw_text("Ammo: ",  ColorYellow, load_font("retro.ttf", 24), 0, 570);
+    draw_bitmap_named(game->player.bombs > 0 ? "bomb_lit" : "bomb", 5, 474); //its light is on when there's one ready to fire
+    draw_text(strbombs, ColorYellow, load_font("retro.ttf", 24), 50, 474);
     draw_bitmap_named("small_shield", 5, 512);
     draw_text(strshield, ColorYellow, load_font("retro.ttf", 24), 50, 512);
     draw_bitmap_named("ammo", 5, 550);
@@ -717,34 +773,6 @@ void update_player(player_data *player)
     {
         update_bullet(&player->player_bullet[i], true);
     }
-}
-
-void explode_bomb(bomb_data *bomb, int x, int y)
-//the bomb goes off at x, y: fire a cone of shots up the screen, spread evenly from one edge of the cone to the other
-{
-    int i;
-    double angle;
-
-    for (i = 0; i < bomb_shots && i < MAX_BOMB_SHOTS; i++)
-    {
-        angle = 0; //straight up
-        if (bomb_shots > 1)
-        {
-            angle = (-bomb_angle / 2.0 + (double) bomb_angle * i / (bomb_shots - 1)) * DEGREES_TO_RADIANS;
-        }
-
-        bomb->shots[i].active = true;
-        bomb->shots[i].x = x - bitmap_width(bomb->shots[i].bmp)/2;
-        bomb->shots[i].y = y - bitmap_height(bomb->shots[i].bmp)/2;
-        bomb->shots[i].dx = round(sin(angle) * BULLET_SPEED);
-        bomb->shots[i].dy = round(cos(angle) * BULLET_SPEED);
-    }
-
-    bomb->blast_x = x;
-    bomb->blast_y = y;
-    bomb->blast_frames = BLAST_FRAMES;
-
-    play_sound_effect_named("explosion");
 }
 
 void update_bomb(bomb_data *bomb)
@@ -1085,7 +1113,7 @@ bool item_hit_player(const player_data *player,  const item_data *item)
     return result;
 }
 
-void check_item_collision(item_data *item, player_data *player, bomb_data *bomb_effect, int *score)
+void check_item_collision(item_data *item, player_data *player, int *score)
 //
 // Check collisions between an item and a player
 //
@@ -1114,7 +1142,12 @@ void check_item_collision(item_data *item, player_data *player, bomb_data *bomb_
             break;
             case bomb:
             {
-                explode_bomb(bomb_effect, item->x + bitmap_width(item->bmp)/2, item->y + bitmap_height(item->bmp)/2);
+                //with no room for another bomb, the pickup is just worth its points
+                if (player->bombs < max_bombs)
+                {
+                    player->bombs += 1;
+                }
+                play_sound_effect_named("laser_recharge");
                 *score += 50;
                 random_item(item);
             }
@@ -1143,7 +1176,7 @@ void update_game(game_data *game)
     }
 
     update_items(&game->items);
-    check_item_collision(&game->items, &game->player, &game->bomb, &game->score);
+    check_item_collision(&game->items, &game->player, &game->score);
 
     //increase score increment each second the player survives if a new wave is reached:
     //(the score timer has to pass more than SCORE_TIME_DELAY whole seconds, so points come every 2 seconds)
@@ -1316,7 +1349,7 @@ void new_game(game_data *main_game_data)
     {
         if(main_game_data->player.alive)
         {
-            handle_input(&main_game_data->player);
+            handle_input(&main_game_data->player, &main_game_data->bomb);
             update_game(main_game_data);
             draw_game(main_game_data);
             refresh_screen_restrict_fps(60);

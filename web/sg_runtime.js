@@ -247,6 +247,17 @@ SG.toCanvas = function (clientX, clientY) {
   };
 };
 
+// Browsers number the mouse buttons from 0 and SwinGame from 1, both in the
+// order left, middle, right.
+SG.pushClick = function (button) {
+  SG.queue.push({ t: 'click', button: button <= 2 ? button + 1 : 0 });
+};
+
+// Press and let go of a key, for on-screen buttons.
+SG.tapKey = function (code) {
+  SG.queue.push({ t: 'down', code: code, key: '' }, { t: 'up', code: code });
+};
+
 SG.attachInput = function () {
   window.addEventListener('keydown', function (e) {
     var code = SG.keyCode(e);
@@ -262,6 +273,10 @@ SG.attachInput = function () {
     if (!SG.canvas) return;
     var p = SG.toCanvas(e.clientX, e.clientY);
     SG.queue.push({ t: 'move', x: p.x, y: p.y });
+    // While one mouse button is held, the browser reports another being let go
+    // as a move, not a pointerup. Without this, a right click would get lost
+    // whenever it overlapped a left click.
+    if (e.button >= 0 && e.target === SG.canvas && !(e.buttons & [1, 4, 2][e.button])) SG.pushClick(e.button);
   });
   window.addEventListener('pointerdown', function (e) {
     if (!SG.canvas) return;
@@ -272,7 +287,7 @@ SG.attachInput = function () {
     if (!SG.canvas || e.target !== SG.canvas) return;
     var p = SG.toCanvas(e.clientX, e.clientY);
     SG.queue.push({ t: 'move', x: p.x, y: p.y });
-    SG.queue.push({ t: 'click', button: e.button === 0 ? 1 : e.button === 1 ? 2 : e.button === 2 ? 3 : 0 });
+    SG.pushClick(e.button);
   });
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) SG.hiddenSince = performance.now();
