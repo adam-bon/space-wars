@@ -71,7 +71,7 @@ int bomb_shots = 24;  //how many shots the bomb fires, spread evenly around a ci
 
 #define BOSS_HEALTH 30
 #define BOSS_REWARD 1000      //for the first fight. Each one after that is worth another 1000
-#define MAX_BOSS_SHOTS 120
+#define MAX_BOSS_SHOTS 200
 #define BOSS_SHOT_SPEED 4
 #define BOSS_FRAMES 12        //the blades look the same after a sixth of a turn, so 12 pictures of them, 5 degrees apart, make a full spin
 #define BOSS_FRAME_DEGREES 5
@@ -90,7 +90,26 @@ int boss_time = 120;          //how many seconds into the game the boss arrives
 #define TRAIL_STEP 2              //the worm remembers where its head has been, with a point every 2 pixels
 #define TRAIL_POINTS 600
 #define WORM_ANGLES 36            //how many pictures make a full turn
-#define MAX_BLASTS 8
+#define MAX_BLASTS 24
+
+#define QUEEN_FIGHT 5             //counting from 0, so it's at 12 minutes
+#define QUEEN_RETURN 5            //and she's back every 5 fights after that
+#define QUEEN_REWARD 20000
+#define QUEEN_SACS 4              //egg sacs, which hatch into aliens
+#define QUEEN_GUNS 4
+#define QUEEN_HEART (QUEEN_SACS + QUEEN_GUNS)
+#define QUEEN_PARTS (QUEEN_HEART + 1)
+#define SAC_HEALTH 10
+#define GUN_HEALTH 11
+#define HEART_HEALTH 52
+#define HEART_ATTACK 170          //how many frames each of her last attacks goes for
+#define HEART_REST 90             //and how long she stops for after it. That's the time to shoot. It's shorter once she's half dead
+#define HEART_SHORT_REST 55
+#define QUEEN_Y 135               //where she stops
+#define QUEEN_DYING_FRAMES 300
+#define HATCH_FRAMES 45           //how long a sac swells up for before it hatches
+#define MOST_HATCHED 5            //how many of them can be out at once
+#define VICTORY_FRAMES 330
 int worm_time = 240;              //how many seconds into the game the worm arrives. The clock stops during the first boss
 int skip_first_boss = 0;          //for the test site: go straight to the first boss's reward
 
@@ -249,7 +268,29 @@ typedef struct blast {
     int frames;
 } blast;
 
-typedef enum boss_kind {eye_boss, worm_boss} boss_kind;
+//where the middle of each of the queen's parts is, from the middle of her body (art/make_queen.py has the sockets in the same places),
+//and how close a shot has to get
+const int QUEEN_PART_X[QUEEN_PARTS] = {-292, -160, 160, 292, -226, -92, 92, 226, 0};
+const int QUEEN_PART_Y[QUEEN_PARTS] = {56, 84, 84, 56, 66, 90, 90, 66, 66};
+const int QUEEN_PART_SIZE[QUEEN_PARTS] = {32, 32, 32, 32, 24, 24, 24, 24, 38};
+
+typedef enum queen_stage {queen_sacs, queen_guns, queen_heart} queen_stage; //what has to be destroyed next
+
+typedef struct queen_data {
+//
+// The mother of all the aliens. Her sacs hatch aliens until they're all gone, then her guns open up, and then so do her ribs
+//
+    enum queen_stage stage;
+    int stage_frames;                   //how long it has been this stage for
+    int health[QUEEN_PARTS];
+    int hurt_frames[QUEEN_PARTS];       //how many more frames each of them flashes for after being hit
+    int hatching;                       //which sac is swelling up, or -1
+    int hatch_frames;                   //and for how long. When there isn't one, it's how long until the next
+    float x;                            //boss_data only has whole pixels, and she moves slowly
+    float ribs;                         //how far each side has opened
+} queen_data;
+
+typedef enum boss_kind {eye_boss, worm_boss, queen_boss} boss_kind;
 
 typedef struct boss_data {
 //
@@ -271,6 +312,7 @@ typedef struct boss_data {
     float angle;                    //how far round the blades are, in degrees
     boss_shot shots[MAX_BOSS_SHOTS];
     worm_data worm;
+    queen_data queen;
     blast blasts[MAX_BLASTS];
     power_up choices[POWER_CHOICES]; //its reward
     int choice_count;
@@ -283,6 +325,7 @@ typedef struct high_score{
 
     my_string name;                    //name of the player
     int score;                          //score of the player
+    bool crowned;                       //did they kill the queen?
     int name_xpos;                     //x position on screen where name will be drawn
     int score_xpos;                      //x position on screen where name will be drawn
     int ypos;                          //y position on screen where name + score will be drawn
@@ -306,6 +349,7 @@ typedef struct game_data {
     boss_data boss;                     // There is one boss at a time...
     boss_data partner;                  // ...until later on, when they come in pairs
     int fight;                          // How many boss fights there have been
+    bool crowned;                       // Has the player killed the queen?
     int head_start;                     // How many seconds into the game it started (only on the test site)
     timer game_time;                     // Keeps track over overall game time
     timer score_timer;                  //this is used to increase the players score as time passes. This one will be reset each time the score is incrememted.
@@ -334,6 +378,20 @@ void load_resources()
     load_bitmap_named("thief", "thief@2x.png");
     load_bitmap_named("splitter", "splitter@2x.png");
     load_bitmap_named("splinter", "splinter@2x.png");
+    load_bitmap_named("queen", "queen@2x.png");
+    load_bitmap_named("queen_sac", "queen_sac@2x.png");
+    load_bitmap_named("queen_sac_hit", "queen_sac_hit@2x.png");
+    load_bitmap_named("queen_sac_burst", "queen_sac_burst@2x.png");
+    load_bitmap_named("queen_gun", "queen_gun@2x.png");
+    load_bitmap_named("queen_gun_shut", "queen_gun_shut@2x.png");
+    load_bitmap_named("queen_gun_hit", "queen_gun_hit@2x.png");
+    load_bitmap_named("queen_gun_dead", "queen_gun_dead@2x.png");
+    load_bitmap_named("queen_heart", "queen_heart@2x.png");
+    load_bitmap_named("queen_heart_hit", "queen_heart_hit@2x.png");
+    load_bitmap_named("queen_ribs_left", "queen_ribs_left@2x.png");
+    load_bitmap_named("queen_ribs_right", "queen_ribs_right@2x.png");
+    load_bitmap_named("queen_shot", "queen_shot@2x.png");
+    load_bitmap_named("crown", "crown@2x.png");
 
     load_bitmap_named("ammo", "ammo.png");
     load_bitmap_named("small_shield", "small_shield.png");
@@ -372,6 +430,9 @@ void load_resources()
     load_sound_effect_named("alarm", "alarm.wav");
     load_sound_effect_named("clink", "clink.wav");
     load_sound_effect_named("steal", "steal.wav");
+    load_sound_effect_named("roar", "roar.wav");
+    load_sound_effect_named("hatch", "hatch.wav");
+    load_sound_effect_named("victory", "victory.wav");
 }
 
 
@@ -649,6 +710,39 @@ void setup_eye(boss_data *boss, int tier)
     }
 }
 
+void setup_queen(boss_data *boss, int tier)
+//turn the boss into the queen, waiting above the screen
+{
+    int i;
+    float tougher = 1 + 0.5 * tier;
+    queen_data *queen = &boss->queen;
+
+    boss->kind = queen_boss;
+    boss->tier = tier;
+    boss->x = screen_width()/2;
+    boss->y = -bitmap_height(bitmap_named("queen"))/2 - 10;
+    boss->dx = 1;
+    boss->hurt_frames = 0;
+    boss->rage_frames = 0;
+    boss->touch_frames = 0;
+    boss->angle = 0;
+    boss->health = 0;
+
+    queen->x = boss->x;
+    queen->stage = queen_sacs;
+    queen->stage_frames = 0;
+    queen->hatching = -1;
+    queen->hatch_frames = 30;
+    queen->ribs = 0;
+    for (i = 0; i < QUEEN_PARTS; i++)
+    {
+        queen->health[i] = (i < QUEEN_SACS ? SAC_HEALTH : i < QUEEN_HEART ? GUN_HEALTH : HEART_HEALTH) * tougher;
+        queen->hurt_frames[i] = 0;
+        boss->health += queen->health[i];
+    }
+    boss->most_health = boss->health;
+}
+
 void setup_boss(boss_data *boss)
 //the boss waits until its time comes
 {
@@ -735,6 +829,7 @@ void setup_game(game_data *game)
     start_timer(game->score_timer);
     game->head_start = start_seconds;
     game->fight = start_fight;
+    game->crowned = false;
     setup_aliens(game->aliens, game->head_start);
     for (i = shooter; i <= splitter; i++)
     {
@@ -1061,6 +1156,17 @@ int fight_time(int fight)
     return fight == 0 ? boss_time : worm_time + (fight - 1) * FIGHT_GAP;
 }
 
+int queens_before(int fight)
+//how many times has the queen been, before this fight?
+{
+    return fight <= QUEEN_FIGHT ? 0 : (fight - QUEEN_FIGHT - 1) / QUEEN_RETURN + 1;
+}
+
+bool is_queen_fight(int fight)
+{
+    return fight >= QUEEN_FIGHT && (fight - QUEEN_FIGHT) % QUEEN_RETURN == 0;
+}
+
 int fight_tier(int fight, boss_kind kind)
 //how tough a boss is in this fight: each of them alone, then each of them again but tougher. When they start coming
 //together, they're back to how they were at first, because two at once is hard enough. Then they take turns to get tougher.
@@ -1069,7 +1175,11 @@ int fight_tier(int fight, boss_kind kind)
     {
         return fight / 2;
     }
-    return (fight - FIRST_DOUBLE_FIGHT + (kind == worm_boss ? 1 : 0)) / 2;
+    if (kind == queen_boss)
+    {
+        return queens_before(fight);
+    }
+    return (fight - queens_before(fight) - FIRST_DOUBLE_FIGHT + (kind == worm_boss ? 1 : 0)) / 2;
 }
 
 bool boss_is_attacking(const boss_data *boss)
@@ -1179,34 +1289,27 @@ void draw_choices(const boss_data *boss)
     }
 }
 
-void draw_powers(const player_data *player)
-//render the player's power-ups, stacked above their bombs, with the seconds until the next free shield or bomb
+void draw_count(const char *icon, int count, power_kind power, int frames_left, const player_data *player, int y)
+//render how many the player has of something. If they have the power-up that goes with it, that's beside it, with the seconds until the next free one
 {
-    static bitmap icons[bomb_factory + 1]; //small versions, only made once
-    char seconds[12];
-    int kind, frames_left;
-    int y = 434;
+    static bitmap icons[bomb_factory + 1]; //small versions of the power-ups, only made once
+    char text[12];
 
-    for (kind = rapid_fire; kind <= bomb_factory; kind++)
+    draw_bitmap_named(icon, 5, y);
+    sprintf(text, "%d", count);
+    draw_text(text, ColorYellow, load_font("retro.ttf", 24), 50, y);
+
+    if (player->powers[power])
     {
-        if (player->powers[kind])
+        if (!icons[power])
         {
-            if (!icons[kind])
-            {
-                icons[kind] = rotate_scale_bitmap(power_bitmap(kind), 0, 0.6);
-            }
-            draw_bitmap(icons[kind], 4, y);
-
-            frames_left = 0;
-            if (kind == auto_shield && player->shield_frames > 0) frames_left = AUTO_SHIELD_FRAMES - player->shield_frames;
-            if (kind == bomb_factory && player->bomb_frames > 0) frames_left = BOMB_FACTORY_FRAMES - player->bomb_frames;
-            if (frames_left > 0)
-            {
-                sprintf(seconds, "%ds", frames_left / 60 + 1);
-                draw_text(seconds, ColorGrey, load_font("retro.ttf", 24), 50, y + 2);
-            }
-
-            y -= 38;
+            icons[power] = rotate_scale_bitmap(power_bitmap(power), 0, 0.55);
+        }
+        draw_bitmap(icons[power], 92, y);
+        if (frames_left > 0)
+        {
+            sprintf(text, "%ds", frames_left / 60 + 1);
+            draw_text(text, ColorGrey, load_font("retro.ttf", 24), 131, y);
         }
     }
 }
@@ -1334,11 +1437,107 @@ void draw_eye_boss(const boss_data *boss, const player_data *player)
     draw_centred(bitmap_named("boss_pupil"), boss->x + look_x / distance * 17, boss->y + look_y / distance * 17);
 }
 
+bitmap sac_bitmap(const queen_data *queen, int sac)
+//a sac swells up when it's about to hatch. Each size is only made once
+{
+    static bitmap sizes[6];
+    int size;
+
+    if (queen->hurt_frames[sac] > 0)
+    {
+        return bitmap_named("queen_sac_hit");
+    }
+    if (queen->hatching != sac)
+    {
+        return bitmap_named("queen_sac");
+    }
+    size = queen->hatch_frames * 5 / HATCH_FRAMES;
+    size = size > 5 ? 5 : size;
+    if (!sizes[size])
+    {
+        sizes[size] = rotate_scale_bitmap(bitmap_named("queen_sac"), 0, 1 + size * 0.05);
+    }
+    return sizes[size];
+}
+
+void draw_queen(const boss_data *boss)
+{
+    static bitmap beat; //her heart, a bit bigger
+    int i;
+    const char *name;
+    const queen_data *queen = &boss->queen;
+    int x = boss->x;
+    int y = boss->y;
+
+    if (boss->state == boss_dying)
+    {
+        x += rnd_upto(7) - 3;
+        y += rnd_upto(7) - 3;
+    }
+    draw_centred(bitmap_named("queen"), x, y);
+
+    for (i = 0; i < QUEEN_SACS; i++)
+    {
+        draw_centred(queen->health[i] > 0 ? sac_bitmap(queen, i) : bitmap_named("queen_sac_burst"), x + QUEEN_PART_X[i], y + QUEEN_PART_Y[i]);
+    }
+
+    for (i = QUEEN_SACS; i < QUEEN_HEART; i++)
+    {
+        name = "queen_gun";
+        if (queen->health[i] <= 0) name = "queen_gun_dead";
+        else if (queen->stage == queen_sacs || queen->stage_frames < 30) name = "queen_gun_shut";
+        else if (queen->hurt_frames[i] > 0) name = "queen_gun_hit";
+        draw_centred(bitmap_named(name), x + QUEEN_PART_X[i], y + QUEEN_PART_Y[i]);
+    }
+
+    if (!beat)
+    {
+        beat = rotate_scale_bitmap(bitmap_named("queen_heart"), 0, 1.08);
+    }
+    if (boss->state == boss_dying ? (boss->frames / 5) % 2 == 0 : queen->hurt_frames[QUEEN_HEART] > 0)
+    {
+        draw_centred(bitmap_named("queen_heart_hit"), x, y + QUEEN_PART_Y[QUEEN_HEART]);
+    }
+    else
+    {
+        draw_centred(boss->frames % 40 < 8 || (boss->frames % 40 > 13 && boss->frames % 40 < 20) ? beat : bitmap_named("queen_heart"), x, y + QUEEN_PART_Y[QUEEN_HEART]);
+    }
+    draw_centred(bitmap_named("queen_ribs_left"), x - 26 - queen->ribs, y + QUEEN_PART_Y[QUEEN_HEART]);
+    draw_centred(bitmap_named("queen_ribs_right"), x + 26 + queen->ribs, y + QUEEN_PART_Y[QUEEN_HEART]);
+
+    if (boss->state == boss_arriving)
+    {
+        draw_text_centred("THE QUEEN", ColorRed, 72, screen_width()/2, 330);
+    }
+}
+
+void draw_victory(const boss_data *boss)
+//the player has killed the queen
+{
+    static bitmap big_crown;
+    char points[12];
+
+    if (!big_crown)
+    {
+        big_crown = rotate_scale_bitmap(bitmap_named("crown"), 0, 4);
+    }
+    sprintf(points, "+%d", boss->reward);
+    draw_centred(big_crown, screen_width()/2, 90 + sin(boss->frames * 0.05) * 6);
+    draw_text_centred("THE QUEEN IS DEAD", ColorYellow, 60, screen_width()/2, 160);
+    draw_text_centred(points, ColorWhite, 48, screen_width()/2, 235);
+    if (boss->frames > 120)
+    {
+        draw_text_centred("Now see how long you can last", ColorWhite, 24, screen_width()/2, 310);
+    }
+}
+
 void draw_boss(const boss_data *boss, const player_data *player, int bar_y)
 //render the boss, its shots and its health. bar_y is how far down the screen its health bar goes
 {
     int i;
-    bitmap shot = bitmap_named(boss->kind == worm_boss ? "worm_shot" : "boss_shot");
+    bitmap shot = bitmap_named(boss->kind == queen_boss ? "queen_shot" : boss->kind == worm_boss ? "worm_shot" : "boss_shot");
+    int bar = boss->kind == queen_boss ? 460 : 300; //how long its health bar is
+    int scatter;
 
     if (boss->state == boss_warning)
     {
@@ -1349,7 +1548,14 @@ void draw_boss(const boss_data *boss, const player_data *player, int bar_y)
     }
     else if (boss->state == boss_reward)
     {
-        draw_choices(boss);
+        if (boss->kind == queen_boss)
+        {
+            draw_victory(boss);
+        }
+        else
+        {
+            draw_choices(boss);
+        }
     }
     else if (boss_is_here(boss) && boss->state != boss_gone)
     {
@@ -1357,12 +1563,29 @@ void draw_boss(const boss_data *boss, const player_data *player, int bar_y)
         {
             draw_worm(boss);
         }
+        else if (boss->kind == queen_boss)
+        {
+            draw_queen(boss);
+        }
         else
         {
             draw_eye_boss(boss, player);
         }
 
-        if (boss->state == boss_dying)
+        if (boss->state == boss_dying && boss->kind == queen_boss)
+        {
+            //all over her, then one last flash
+            for (i = 0; i < 9; i++)
+            {
+                scatter = ((boss->frames + i * 2) / 18 + 1) * 73 + i * 151; //each one stays put for a moment, then goes off somewhere else
+                draw_centred(bitmap_named("blast"), boss->x + (scatter * scatter * 31 + scatter * 17) % 680 - 340, boss->y + (scatter * scatter * 13 + scatter * 89) % 230 - 115);
+            }
+            if (boss->frames > QUEEN_DYING_FRAMES - 25)
+            {
+                fill_rectangle(((color) ((boss->frames - QUEEN_DYING_FRAMES + 25) * 10) << 24) | 0xFFFFFF, 0, 0, screen_width(), screen_height());
+            }
+        }
+        else if (boss->state == boss_dying)
         {
             //it goes up in a string of blasts
             for (i = 0; i < 3; i++)
@@ -1372,9 +1595,9 @@ void draw_boss(const boss_data *boss, const player_data *player, int bar_y)
         }
         else
         {
-            fill_rectangle(ColorGrey, left_edge() + 248, bar_y, 304, 16);
-            fill_rectangle(ColorBlack, left_edge() + 250, bar_y + 2, 300, 12);
-            fill_rectangle(ColorRed, left_edge() + 250, bar_y + 2, 300 * boss->health / boss->most_health, 12);
+            fill_rectangle(ColorGrey, screen_width()/2 - bar/2 - 2, bar_y, bar + 4, 16);
+            fill_rectangle(ColorBlack, screen_width()/2 - bar/2, bar_y + 2, bar, 12);
+            fill_rectangle(ColorRed, screen_width()/2 - bar/2, bar_y + 2, bar * boss->health / boss->most_health, 12);
         }
     }
     else if (boss->state == boss_beaten && boss->frames < 120)
@@ -1459,20 +1682,15 @@ void draw_game(const game_data *game)
     int i;
 
     char strscore[12];
-    char strtime[12];
+    char strtime[20];
+    int hundredths = timer_ticks(game->game_time)/10 + game->head_start * 100;
     char strwave[12];
-    char strammo[12];
-    char strshield[12];
-    char strbombs[12];
 
     //sprintf converts integers in the game data struct to strings and stores them in the array of character variables declared above.
     //we can them use them to draw text to the GUI as per below.
     sprintf(strscore, "%d", game->score);
-    sprintf(strtime, "%d", game_seconds(game));
+    sprintf(strtime, "%02d:%02d:%02d", hundredths / 6000, hundredths / 100 % 60, hundredths % 100);
     sprintf(strwave, "%d", game->wave);
-    sprintf(strammo, "%d", game->player.ammo);
-    sprintf(strshield, "%d", game->player.shield);
-    sprintf(strbombs, "%d", game->player.bombs);
     
     clear_screen_to(ColorBlack);
     draw_backdrop("background");
@@ -1494,19 +1712,18 @@ void draw_game(const game_data *game)
     draw_text("Score: ",  ColorYellow, load_font("retro.ttf", 24), 0, 0);
     draw_text(strscore, ColorYellow, load_font("retro.ttf", 24), 90, 0);
     
-    //draw_text("Ammo: ",  ColorYellow, load_font("retro.ttf", 24), 0, 570);
-    draw_bitmap_named(game->player.bombs > 0 ? "bomb_lit" : "bomb", 5, 474); //its light is on when there's one ready to fire
-    draw_powers(&game->player);
-    draw_text(strbombs, ColorYellow, load_font("retro.ttf", 24), 50, 474);
-    draw_bitmap_named("small_shield", 5, 512);
-    draw_text(strshield, ColorYellow, load_font("retro.ttf", 24), 50, 512);
-    draw_bitmap_named("ammo", 5, 550);
-    draw_text(strammo, ColorYellow, load_font("retro.ttf", 24), 50, 550);
+    draw_count("small_shield", game->player.shield, auto_shield, game->player.shield_frames > 0 ? AUTO_SHIELD_FRAMES - game->player.shield_frames : 0, &game->player, 474);
+    draw_count("ammo", game->player.ammo, rapid_fire, 0, &game->player, 512);
+    draw_count(game->player.bombs > 0 ? "bomb_lit" : "bomb", game->player.bombs, bomb_factory, game->player.bomb_frames > 0 ? BOMB_FACTORY_FRAMES - game->player.bomb_frames : 0, &game->player, 550); //its light is on when there's one ready to fire
+    if (game->crowned)
+    {
+        draw_bitmap_named("crown", 98 + strlen(strscore) * 12, 0);
+    }
 
-    draw_text("Timer: ",  ColorYellow, load_font("retro.ttf", 24), screen_width() - 150, 550);
-    draw_text(strtime, ColorYellow, load_font("retro.ttf", 24), screen_width() - 45, 550);
-    draw_text("Wave: ",  ColorYellow, load_font("retro.ttf", 24), screen_width() - 150, 570);
-    draw_text(strwave, ColorYellow, load_font("retro.ttf", 24), screen_width() - 45, 570);
+    draw_text("Timer: ",  ColorYellow, load_font("retro.ttf", 24), screen_width() - 186, 550);
+    draw_text(strtime, ColorYellow, load_font("retro.ttf", 24), screen_width() - 102, 550);
+    draw_text("Wave: ",  ColorYellow, load_font("retro.ttf", 24), screen_width() - 186, 570);
+    draw_text(strwave, ColorYellow, load_font("retro.ttf", 24), screen_width() - 102, 570);
 
  
     refresh_screen();
@@ -1926,7 +2143,11 @@ void start_boss_fight(game_data *game)
     int eye_tier = fight_tier(game->fight, eye_boss);
     int worm_tier = fight_tier(game->fight, worm_boss);
 
-    if (game->fight >= FIRST_DOUBLE_FIGHT)
+    if (is_queen_fight(game->fight))
+    {
+        setup_queen(&game->boss, fight_tier(game->fight, queen_boss));
+    }
+    else if (game->fight >= FIRST_DOUBLE_FIGHT)
     {
         setup_eye(&game->boss, eye_tier);
         setup_worm(&game->partner, worm_tier);
@@ -1944,7 +2165,7 @@ void start_boss_fight(game_data *game)
 
     game->boss.state = boss_warning;
     game->boss.frames = 0;
-    game->boss.reward = BOSS_REWARD * (game->fight + 1);
+    game->boss.reward = game->boss.kind == queen_boss ? QUEEN_REWARD : BOSS_REWARD * (game->fight + 1);
     game->fight ++;
     pause_timer(game->game_time);
 
@@ -1987,6 +2208,13 @@ void drop_power_ups(game_data *game)
     game->score += boss->reward;
     game->player.shield += 1;
     play_sound_effect_named("shield_active");
+
+    if (boss->kind == queen_boss)
+    {
+        game->crowned = true;
+        play_sound_effect_named("victory");
+        return;
+    }
 
     for (kind = rapid_fire; kind <= bomb_factory; kind++)
     {
@@ -2073,7 +2301,7 @@ void update_choices(game_data *game)
 
     if (game->boss.choice_count == 0) //they already have them all, so there's nothing to wait for
     {
-        if (game->boss.frames > 110)
+        if (game->boss.frames > (game->boss.kind == queen_boss ? VICTORY_FRAMES : 110))
         {
             end_boss_fight(game);
         }
@@ -2299,6 +2527,272 @@ void destroy_worm_piece(boss_data *boss, int piece)
     }
 }
 
+void next_queen_stage(boss_data *boss)
+//when everything in this stage has been destroyed, it's on to the next
+{
+    int i;
+    queen_data *queen = &boss->queen;
+    int first = queen->stage == queen_sacs ? 0 : QUEEN_SACS;
+    int last = queen->stage == queen_sacs ? QUEEN_SACS : QUEEN_HEART;
+
+    if (queen->stage == queen_heart)
+    {
+        return;
+    }
+    for (i = first; i < last; i++)
+    {
+        if (queen->health[i] > 0)
+        {
+            return;
+        }
+    }
+    queen->stage ++;
+    queen->stage_frames = 0;
+    queen->hatching = -1;
+    queen->hatch_frames = 90;
+    play_sound_effect_named("roar");
+}
+
+void fire_queen_shots(boss_data *boss, const player_data *player)
+{
+    int i;
+    queen_data *queen = &boss->queen;
+    int f = queen->stage_frames;
+    int middle_y = boss->y + QUEEN_PART_Y[QUEEN_HEART] + 40;
+    float speed = 3.6 + 0.4 * boss->tier;
+    float aim = atan2(player->y + 44 - middle_y, player->x + 43 - boss->x) / DEGREES_TO_RADIANS;
+    float gun_x, gun_y;
+    int attack;
+    int rest = queen->health[QUEEN_HEART] < HEART_HEALTH/2 ? HEART_SHORT_REST : HEART_REST;
+
+    switch (queen->stage)
+    {
+        case queen_sacs: //she spits, but the sacs are doing most of the work
+            if (f % 110 == 80)
+            {
+                for (i = -1; i <= 1; i++)
+                {
+                    fire_boss_shot(boss, boss->x, middle_y, aim + i * 18, speed);
+                }
+            }
+        break;
+
+        case queen_guns:
+            if (f < 60) //they're still opening
+            {
+                break;
+            }
+            for (i = QUEEN_SACS; i < QUEEN_HEART; i++)
+            {
+                gun_x = boss->x + QUEEN_PART_X[i];
+                gun_y = boss->y + QUEEN_PART_Y[i] + 26;
+                if (queen->health[i] <= 0)
+                {
+                    continue;
+                }
+                if (f / 260 % 2 == 0) //they take turns to aim a burst at the player...
+                {
+                    if (f / 40 % QUEEN_GUNS == i - QUEEN_SACS && f % 40 < 24 && f % 8 == 0)
+                    {
+                        fire_boss_shot(boss, gun_x, gun_y, atan2(player->y + 44 - gun_y, player->x + 43 - gun_x) / DEGREES_TO_RADIANS, speed + 1);
+                    }
+                }
+                else if ((f + i * 5) % 20 == 0) //...or all sweep from side to side
+                {
+                    fire_boss_shot(boss, gun_x, gun_y, 90 + sin(f * 0.025 + i) * 48, speed);
+                }
+            }
+        break;
+
+        case queen_heart:
+            if (f < 70) //her ribs are still opening
+            {
+                break;
+            }
+            attack = f / (HEART_ATTACK + rest) % 3;
+            if (f % (HEART_ATTACK + rest) >= HEART_ATTACK)
+            {
+                break;
+            }
+            if (attack == 0 && f % 11 == 0) //a spiral
+            {
+                boss->angle += 23;
+                for (i = 0; i < 3; i++)
+                {
+                    fire_boss_shot(boss, boss->x, middle_y - 30, boss->angle + i * 120, speed);
+                }
+            }
+            else if (attack == 1 && f % 55 == 0) //rings
+            {
+                boss->angle = rnd_upto(360);
+                for (i = 0; i < 16; i++)
+                {
+                    fire_boss_shot(boss, boss->x, middle_y - 30, boss->angle + i * 22.5, speed - 0.4);
+                }
+            }
+            else if (attack == 2 && f % 42 == 0) //a spread at the player
+            {
+                for (i = -2; i <= 2; i++)
+                {
+                    fire_boss_shot(boss, boss->x, middle_y - 30, aim + i * 16, speed + 0.6);
+                }
+            }
+        break;
+    }
+}
+
+void update_queen(boss_data *boss, const player_data *player)
+//she comes down from the top, then sways from side to side
+{
+    int i;
+    queen_data *queen = &boss->queen;
+    float edge = (screen_width() - bitmap_width(bitmap_named("queen"))) / 2 + 10; //how far she can go from the middle
+    float speed = queen->stage == queen_heart ? 1.6 : 0.7;
+
+    for (i = 0; i < QUEEN_PARTS; i++)
+    {
+        if (queen->hurt_frames[i] > 0) queen->hurt_frames[i] --;
+    }
+
+    if (boss->state == boss_arriving)
+    {
+        if (boss->frames == 1)
+        {
+            play_sound_effect_named("roar");
+        }
+        if (boss->frames % 2 == 0)
+        {
+            boss->y += 3;
+        }
+        if (boss->y >= QUEEN_Y)
+        {
+            boss->state = boss_fighting;
+            boss->frames = 0;
+        }
+        return;
+    }
+
+    queen->stage_frames ++;
+    queen->x += boss->dx * speed;
+    if (queen->x < screen_width()/2 - edge) boss->dx = 1;
+    if (queen->x > screen_width()/2 + edge) boss->dx = -1;
+    boss->x = round(queen->x);
+    boss->y = QUEEN_Y + round(sin(boss->frames * (queen->stage == queen_heart ? 0.06 : 0.025)) * 6);
+
+    if (queen->stage == queen_heart && queen->ribs < 36)
+    {
+        queen->ribs += 0.8;
+    }
+    fire_queen_shots(boss, player);
+}
+
+void hatch(game_data *game, float x, float y, alien_kind kind)
+//one of the normal aliens comes out of the queen
+{
+    int i;
+    float speed = alien_speed(game->wave);
+    alien_data *alien;
+
+    for (i = 0; i < MAX_ALIENS; i++)
+    {
+        alien = &game->aliens[i];
+        if (!alien->alive && alien->leaving && alien->spawn_time <= LONGEST_RESPAWN) //the rest are waiting for their first wave
+        {
+            alien->kind = kind;
+            alien->bmp = alien_bitmap(kind);
+            alien->alive = true;
+            alien->leaving = false;
+            alien->seen = true;
+            alien->carrying = false;
+            alien->frames = 0;
+            alien->x = x - bitmap_width(alien->bmp)/2;
+            alien->y = y - bitmap_height(alien->bmp)/2;
+            alien->dx = kind == thief ? 3 : round((rnd_upto(3) + 1) * speed);
+            alien->dy = kind == charger ? round((rnd_upto(5) + 5) * speed) : kind == splitter ? round(2 * speed) : alien->dx;
+            resume_timer(alien->alien_timer);
+            reset_timer(alien->alien_timer);
+            play_sound_effect_named("hatch");
+            break;
+        }
+    }
+}
+
+void update_hatching(game_data *game)
+//her sacs take turns to swell up and hatch. Once she's down to her heart, chargers come out of what's left of them.
+{
+    int i, roll;
+    int out = 0;
+    bool thief_out = false;
+    queen_data *queen = &game->boss.queen;
+
+    for (i = 0; i < MAX_ALIENS; i++)
+    {
+        if (game->aliens[i].alive)
+        {
+            out ++;
+            if (game->aliens[i].kind == thief) thief_out = true;
+        }
+    }
+
+    if (queen->stage == queen_guns)
+    {
+        return;
+    }
+    if (queen->hatching < 0)
+    {
+        queen->hatch_frames --;
+        if (queen->hatch_frames <= 0 && out < MOST_HATCHED + game->boss.tier)
+        {
+            i = rnd_upto(QUEEN_SACS);
+            if (queen->stage == queen_heart)
+            {
+                hatch(game, game->boss.x + QUEEN_PART_X[i], game->boss.y + QUEEN_PART_Y[i], charger);
+                queen->hatch_frames = 110;
+            }
+            else if (queen->health[i] > 0) //if this one's gone, try again next frame
+            {
+                queen->hatching = i;
+                queen->hatch_frames = 0;
+            }
+        }
+        return;
+    }
+
+    queen->hatch_frames ++;
+    if (queen->hatch_frames >= HATCH_FRAMES)
+    {
+        i = queen->hatching;
+        roll = rnd_upto(100);
+        hatch(game, game->boss.x + QUEEN_PART_X[i], game->boss.y + QUEEN_PART_Y[i] + 20,
+            roll < 40 ? charger : roll < 68 ? stalker : roll < 88 || thief_out ? splitter : thief);
+        queen->hatching = -1;
+        queen->hatch_frames = 50;
+    }
+}
+
+void kill_the_brood(game_data *game)
+//when the queen dies, so does everything that came out of her
+{
+    int i;
+
+    for (i = 0; i < MAX_ALIENS; i++)
+    {
+        if (game->aliens[i].alive && !game->aliens[i].leaving)
+        {
+            add_blast(&game->boss, game->aliens[i].x + 35, game->aliens[i].y + 45);
+            kill_alien(&game->aliens[i]);
+        }
+    }
+    for (i = 0; i < MAX_SPLINTERS; i++)
+    {
+        if (game->splinters[i].active)
+        {
+            add_blast(&game->boss, game->splinters[i].x, game->splinters[i].y);
+            game->splinters[i].active = false;
+        }
+    }
+}
+
 void update_boss(boss_data *boss, const player_data *player)
 //move the boss and its shots. The first boss fires spirals. The gaps between the shots have to stay wide enough for the player's ship.
 {
@@ -2329,6 +2823,10 @@ void update_boss(boss_data *boss, const player_data *player)
     if (boss->kind == worm_boss && boss_is_attacking(boss))
     {
         update_worm(boss, player);
+    }
+    else if (boss->kind == queen_boss && boss_is_attacking(boss))
+    {
+        update_queen(boss, player);
     }
     else switch (boss->state)
     {
@@ -2378,7 +2876,7 @@ void update_boss(boss_data *boss, const player_data *player)
             {
                 play_sound_effect_named("explosion");
             }
-            if (boss->frames > BOSS_DYING_FRAMES)
+            if (boss->frames > (boss->kind == queen_boss ? QUEEN_DYING_FRAMES : BOSS_DYING_FRAMES))
             {
                 boss->state = boss_gone;
             }
@@ -2806,6 +3304,99 @@ void hit_worm(boss_data *boss, bullet shots[], int count, bool can_bounce)
     }
 }
 
+bool queen_part_open(const queen_data *queen, int part)
+//can this part be hurt now?
+{
+    if (queen->health[part] <= 0)
+    {
+        return false;
+    }
+    switch (queen->stage)
+    {
+        case queen_sacs: return part < QUEEN_SACS;
+        case queen_guns: return part >= QUEEN_SACS && part < QUEEN_HEART && queen->stage_frames >= 30;
+        default: return part == QUEEN_HEART && queen->stage_frames >= 40;
+    }
+}
+
+bool queen_touches(const boss_data *boss, bitmap bmp, int x, int y)
+{
+    int i;
+    bitmap body = bitmap_named("queen");
+    bitmap sac = bitmap_named("queen_sac");
+
+    if (bitmap_collision(body, boss->x - bitmap_width(body)/2, boss->y - bitmap_height(body)/2, bmp, x, y))
+    {
+        return true;
+    }
+    for (i = 0; i < QUEEN_SACS; i++)
+    {
+        if (boss->queen.health[i] > 0 && bitmap_collision(sac, boss->x + QUEEN_PART_X[i] - bitmap_width(sac)/2, boss->y + QUEEN_PART_Y[i] - bitmap_height(sac)/2, bmp, x, y))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void hit_queen(boss_data *boss, bullet shots[], int count, bool can_bounce)
+//
+// Shots only hurt the parts that are open. Everywhere else is armour: bullets bounce off it, and a bomb's shots do nothing.
+//
+{
+    int i, part, x, y;
+    queen_data *queen = &boss->queen;
+
+    for (i = 0; i < count; i++)
+    {
+        if (!shots[i].active || boss->health <= 0 || (can_bounce && shots[i].dy < 0)) //the last one means it has already bounced
+        {
+            continue;
+        }
+        x = shots[i].x + bitmap_width(shots[i].bmp)/2 - boss->x;
+        y = shots[i].y + bitmap_height(shots[i].bmp)/2 - boss->y;
+
+        for (part = 0; part < QUEEN_PARTS; part++)
+        {
+            if (boss->state == boss_fighting && queen_part_open(queen, part)
+                && abs(x - QUEEN_PART_X[part]) < QUEEN_PART_SIZE[part] && abs(y - QUEEN_PART_Y[part]) < QUEEN_PART_SIZE[part] + 34) //enough to count before it touches the armour underneath
+            {
+                shots[i].active = false;
+                boss->health --;
+                queen->health[part] --;
+                queen->hurt_frames[part] = 4;
+                play_sound_effect_named("shield_impact");
+                if (queen->health[part] <= 0)
+                {
+                    add_blast(boss, boss->x + QUEEN_PART_X[part], boss->y + QUEEN_PART_Y[part]);
+                    play_sound_effect_named("explosion");
+                    if (queen->hatching == part)
+                    {
+                        queen->hatching = -1;
+                        queen->hatch_frames = 50;
+                    }
+                    next_queen_stage(boss);
+                }
+                break;
+            }
+        }
+
+        if (shots[i].active && queen_touches(boss, shots[i].bmp, shots[i].x, shots[i].y))
+        {
+            if (can_bounce)
+            {
+                shots[i].dx = rnd_upto(17) - 8;
+                shots[i].dy = -10;
+                play_sound_effect_named("clink");
+            }
+            else
+            {
+                shots[i].active = false;
+            }
+        }
+    }
+}
+
 void check_boss_collision(boss_data *boss, player_data *player, bomb_data *bomb)
 //
 // Check collisions between the boss, its shots, the player and the player's shots
@@ -2822,6 +3413,12 @@ void check_boss_collision(boss_data *boss, player_data *player, bomb_data *bomb)
             hit_worm(boss, player->player_bullet, MAX_BULLETS, true);
             hit_worm(boss, bomb->shots, MAX_BOMB_SHOTS, false);
             touching = worm_touches(&boss->worm, player->bmp, player->x, player->y, &piece);
+        }
+        else if (boss->kind == queen_boss)
+        {
+            hit_queen(boss, player->player_bullet, MAX_BULLETS, true);
+            hit_queen(boss, bomb->shots, MAX_BOMB_SHOTS, false);
+            touching = queen_touches(boss, player->bmp, player->x, player->y);
         }
         else
         {
@@ -2927,6 +3524,11 @@ void update_game(game_data *game)
     {
         check_alien_collision(&game->aliens[i], &game->player, game->splinters, &game->score, game->game_time);
         check_bomb_collision(&game->aliens[i], &game->bomb, game->splinters, &game->score);
+        if (!game->aliens[i].alive && !game->aliens[i].leaving && boss_is_here(&game->boss)) //one of the queen's, and it's dead, so it doesn't come back until she has gone
+        {
+            game->aliens[i].leaving = true;
+            pause_timer(game->aliens[i].alien_timer);
+        }
         if (game->aliens[i].leaving)
         {
             update_leaving_alien(&game->aliens[i]);
@@ -2957,6 +3559,14 @@ void update_game(game_data *game)
 
     update_boss(&game->boss, &game->player);
     update_boss(&game->partner, &game->player);
+    if (game->boss.kind == queen_boss && game->boss.state == boss_fighting)
+    {
+        update_hatching(game);
+    }
+    if (game->boss.kind == queen_boss && game->boss.state == boss_dying)
+    {
+        kill_the_brood(game);
+    }
     check_boss_collision(&game->boss, &game->player, &game->bomb);
     check_boss_collision(&game->partner, &game->player, &game->bomb);
 
@@ -3034,7 +3644,7 @@ void populate_file_scores(FILE *file_ptr, high_score a_score)
 {
 
     fprintf(file_ptr, "%s\n", a_score.name.str);
-    fprintf(file_ptr, "%d\n", a_score.score);
+    fprintf(file_ptr, a_score.crowned ? "%d *\n" : "%d\n", a_score.score); //the star is for killing the queen
 }
 
 void write_scores_to_file(high_score high_scores[])
@@ -3057,7 +3667,7 @@ void write_scores_to_file(high_score high_scores[])
 
 }
 
-void update_high_scores(my_string name, int player_score, high_score high_scores[], int position)
+void update_high_scores(my_string name, int player_score, bool crowned, high_score high_scores[], int position)
 //move all existing scores down one spot from the position where the player's score will be inserted,
 //then insert the players score into the table.
 {
@@ -3067,16 +3677,18 @@ void update_high_scores(my_string name, int player_score, high_score high_scores
     {
         strncpy(high_scores[i].name.str, high_scores[i-1].name.str, 256);    
         high_scores[i].score = high_scores[i-1].score;
+        high_scores[i].crowned = high_scores[i-1].crowned;
     
     }
     
     strncpy(high_scores[position].name.str, name.str, 256); //cannot assign directly to arrays of strings - need to use strncpy instead
     high_scores[position].score = player_score;
+    high_scores[position].crowned = crowned;
 
     write_scores_to_file(high_scores);
 }
 
-void game_over(int player_score, high_score high_scores[])
+void game_over(int player_score, bool crowned, high_score high_scores[])
 {
     //check if player score is higher than any existing scores in the table. If so, update the table of high scores. Logic set out so that scores will always be in descending order.
     int i, position;
@@ -3117,7 +3729,7 @@ void game_over(int player_score, high_score high_scores[])
             if( key_down(VK_RETURN) )
             {
                 new_high_score = false;
-                update_high_scores(name, player_score, high_scores, position);
+                update_high_scores(name, player_score, crowned, high_scores, position);
             }
 
             
@@ -3163,7 +3775,7 @@ void new_game(game_data *main_game_data)
         }
         else
         {
-            game_over(main_game_data->score, main_game_data->high_scores);
+            game_over(main_game_data->score, main_game_data->crowned, main_game_data->high_scores);
         }
 
     } while ( ! window_close_requested() && ! key_down(VK_ESCAPE) );
@@ -3176,8 +3788,16 @@ void populate_score(FILE *file_ptr, high_score *a_score, int ypos)
 //poplulate a single score record in the array
 
 {   
+    int c;
+
     fscanf(file_ptr, " %255[^\n]%*c", a_score->name.str);
     fscanf(file_ptr, "%d", &a_score->score);
+    a_score->crowned = false;
+    do //scores saved before there was a queen don't have anything after them
+    {
+        c = fgetc(file_ptr);
+        if (c == '*') a_score->crowned = true;
+    } while (c != '\n' && c != EOF);
     a_score->name_xpos = 260;
     a_score->score_xpos = 500;
     a_score->ypos = ypos;
@@ -3210,6 +3830,10 @@ void draw_score(high_score score)
 {
     char strscore[50];
 
+    if (score.crowned)
+    {
+        draw_bitmap_named("crown", left_edge() + score.name_xpos - 40, score.ypos);
+    }
     draw_text(score.name.str, ColorYellow, load_font("retro.ttf", 24), left_edge() + score.name_xpos, score.ypos);
     sprintf(strscore, "%d", score.score);
     draw_text(strscore, ColorYellow, load_font("retro.ttf", 24), left_edge() + score.score_xpos, score.ypos);
@@ -3280,7 +3904,7 @@ int main()
     bool escape_held = false; //was escape already down? The press that ends a game is still down when the menu appears
 
     //open_audio();
-    open_graphics_window("Space Wars", 800, 600);
+    open_graphics_window("Space Wars 2.0", 800, 600);
     //toggle_full_screen();
 
     load_default_colors();

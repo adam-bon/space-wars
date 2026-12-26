@@ -6,6 +6,7 @@ Usage: python3 art/make_aliens.py   (needs numpy, scipy and Pillow)
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy.ndimage import binary_dilation, gaussian_filter
+from make_curves import curve, mirror
 from metal import paint, save, shade
 
 rng = np.random.default_rng(20)
@@ -51,23 +52,6 @@ class Sheet:
         core = d < 1
         self.img[core, :3] = (np.array(colour) + (255 - np.array(colour)) * np.clip(1.15 - d[core] * 1.3, 0, 1)[:, None])
         self.img[core, 3] = 255
-
-
-def curve(points, closed=True, steps=14):
-    """A smooth line through some points (Catmull-Rom)."""
-    p = np.array(points, float)
-    n = len(p)
-    out = []
-    for i in range(n if closed else n - 1):
-        a, b, c, d = (p[(i + k) % n] if closed else p[min(max(i + k, 0), n - 1)] for k in (-1, 0, 1, 2))
-        for t in np.arange(steps) / steps:
-            out.append(.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t ** 2 + (3 * b - a - 3 * c + d) * t ** 3))
-    return out if closed else out + [p[-1]]
-
-
-def mirror(points):
-    """Finish a shape that was given as its right half, from top to bottom."""
-    return points + [(-px, py) for px, py in reversed(points) if px]
 
 
 def thief():
