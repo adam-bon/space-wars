@@ -1,5 +1,5 @@
 {
- "version": "811e20486002",
+ "version": "e148e59e4ef2",
  "images": [
   "alienbullet.png",
   "ammo.png",
@@ -14,6 +14,7 @@
   "boss_eye_hit@2x.png",
   "boss_pupil@2x.png",
   "boss_shot@2x.png",
+  "bouncedbullet.png",
   "charger.png",
   "crown@2x.png",
   "gameover@2x.png",
@@ -62,6 +63,12 @@
   "explosion.wav",
   "game_over.wav",
   "hatch.wav",
+  "hit_flesh1.wav",
+  "hit_flesh2.wav",
+  "hit_flesh3.wav",
+  "hit_metal1.wav",
+  "hit_metal2.wav",
+  "hit_metal3.wav",
   "laser_recharge.wav",
   "roar.wav",
   "shield_active.wav",
