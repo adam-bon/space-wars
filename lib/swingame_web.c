@@ -94,7 +94,7 @@ struct _timer_data
     bool started;
 };
 
-#define MAX_RESOURCES 256
+#define MAX_RESOURCES 1024
 
 static struct _bitmap_data bitmaps[MAX_RESOURCES];
 static int bitmap_count = 0;

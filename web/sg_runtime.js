@@ -21,6 +21,8 @@ var SG = {
   fonts: [],           // id -> {family, size, ascent}
   sounds: [],          // id -> AudioBuffer
   soundByFile: {},     // lower-case file name -> id
+  isHit: [],           // id -> is it one of the sounds of a boss being hit?
+  lastHit: -1e9,
   playing: [],         // id -> number of instances playing
   audio: null,
   master: null,
@@ -107,6 +109,7 @@ SG.loadAll = async function (manifest, onProgress) {
       });
     }).then(function (audioBuf) {
       SG.soundByFile[f] = SG.sounds.length;
+      SG.isHit[SG.sounds.length] = /^hit_/.test(f);
       SG.sounds.push(audioBuf);
       SG.playing.push(0);
       tick();
@@ -347,6 +350,14 @@ SG.playSound = function (id) {
   if (!buf || !SG.audio) return;
   var src = SG.audio.createBufferSource();
   src.buffer = buf;
+  if (SG.isHit[id]) {
+    // A bomb can land a dozen hits at once, which should sound like one good one.
+    // Rapid fire lands six a second, so each is a slightly different pitch.
+    var t = performance.now();
+    if (t - SG.lastHit < 40) return;
+    SG.lastHit = t;
+    src.playbackRate.value = 0.93 + Math.random() * 0.14;
+  }
   src.connect(SG.master);
   SG.playing[id]++;
   src.onended = function () { SG.playing[id]--; };

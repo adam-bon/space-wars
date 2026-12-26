@@ -49,11 +49,16 @@
 #define STALKER_TIME 60
 #define THIEF_TIME 120        //after the first boss
 #define SPLITTER_TIME 180
-#define THIEF_SPEED 4
-#define THIEF_WAIT 700        //milliseconds it gives the player to get to a pickup before it goes for it
-#define THIEF_GAP 900         //frames between one thief going and the next one coming
+#define THIEF_SPEED 5
+#define THIEF_WAIT 500        //milliseconds it gives the player to get to a pickup before it goes for it
+#define THIEF_GAP 420         //frames between one thief coming and the next
+#define ITEM_GAP 10           //seconds between pickups...
+#define THIEF_ITEM_GAP 7      //...and once there are thieves around to steal them
+#define THIRD_THIEF_WAVE 6    //there are up to two at once before this wave, and three from then on
 #define MAX_SPLINTERS 45
 #define SPLINTER_ANGLES 24    //how many pictures make a full turn
+#define SPLINTER_TURN 26      //how many frames the pieces drift apart for, turning to face the player, before they go
+#define SPLINTER_SPEED 7
 #define LAST_WAVE_TIME 30     //once the last boss has been, a new wave comes this often instead
 #define FIGHT_GAP 120         //after the first two, there's another boss fight every 2 minutes
 
@@ -174,6 +179,7 @@ typedef struct alien_data {
     int frames;             //how long it has been on the screen for (only thieves and splitters use this)
     bool carrying;          //has this thief stolen something?
     enum item_kind loot;    //and what was it?
+    int target_x, target_y; //where a thief is wandering to
 
 } alien_data;
 
@@ -185,6 +191,8 @@ typedef struct splinter {
     bool active;
     float x, y;     //the middle of it
     float dx, dy;
+    float heading;  //which way it's pointing, in degrees
+    int turn_frames; //how many more frames until it stops turning and goes
 } splinter;
 
 typedef enum power_kind {no_power, rapid_fire, auto_shield, bomb_factory} power_kind; //beating a boss gets the player one of these. They keep them until they die
@@ -366,6 +374,7 @@ void load_resources()
     load_bitmap_named("background", "background@2x.png");
     load_bitmap_named("player", "player.png");
     load_bitmap_named("playerbullet", "playerbullet.png");
+    load_bitmap_named("bouncedbullet", "bouncedbullet.png");
     load_bitmap_named("alienbullet", "alienbullet.png");
 
     load_bitmap_named("shooter", "shooter.png");
@@ -426,6 +435,12 @@ void load_resources()
     load_sound_effect_named("alarm", "alarm.wav");
     load_sound_effect_named("clink", "clink.wav");
     load_sound_effect_named("steal", "steal.wav");
+    load_sound_effect_named("hit_metal1", "hit_metal1.wav");
+    load_sound_effect_named("hit_metal2", "hit_metal2.wav");
+    load_sound_effect_named("hit_metal3", "hit_metal3.wav");
+    load_sound_effect_named("hit_flesh1", "hit_flesh1.wav");
+    load_sound_effect_named("hit_flesh2", "hit_flesh2.wav");
+    load_sound_effect_named("hit_flesh3", "hit_flesh3.wav");
     load_sound_effect_named("roar", "roar.wav");
     load_sound_effect_named("hatch", "hatch.wav");
     load_sound_effect_named("victory", "victory.wav");
@@ -447,6 +462,12 @@ void draw_backdrop(const char *name)
         draw_bitmap_named("background", left_edge() + 800, 0);
     }
     draw_bitmap_named(name, left_edge(), 0);
+}
+
+bool has_bounced(const bullet *shot)
+//player bullets only ever go down the screen after bouncing off the worm's head or the queen's armour
+{
+    return shot->dy < 0;
 }
 
 bitmap alien_bitmap(alien_kind kind)
@@ -630,7 +651,7 @@ void random_item(item_data *item)
         item->bmp = item_bitmap(item->kind);
         item->item_timer = create_timer();
         start_timer(item->item_timer);
-        item->spawn_time = 10;
+        item->spawn_time = ITEM_GAP;
         
 }
 
@@ -1088,7 +1109,7 @@ void draw_player(player_data player)
     {
         if (player.player_bullet[i].active)
         {
-            draw_bitmap(player.player_bullet[i].bmp, player.player_bullet[i].x, player.player_bullet[i].y);
+            draw_bitmap(has_bounced(&player.player_bullet[i]) ? bitmap_named("bouncedbullet") : player.player_bullet[i].bmp, player.player_bullet[i].x, player.player_bullet[i].y); //red, because it hurts now
         }
     }
 }
@@ -1586,7 +1607,7 @@ bitmap splinter_bitmap(const splinter *piece)
 //it points the way it's going. Each angle is only made once
 {
     static bitmap turned[SPLINTER_ANGLES];
-    float degrees = atan2(piece->dy, piece->dx) / DEGREES_TO_RADIANS - 90; //the picture points down
+    float degrees = piece->heading - 90; //the picture points down
     int angle = (int) round(degrees * SPLINTER_ANGLES / 360) % SPLINTER_ANGLES;
 
     if (angle < 0)
@@ -1889,8 +1910,21 @@ void update_stalker(alien_data *stalker, const player_data *player, int wave)
 
 }
 
-void update_thief(alien_data *alien, item_data *item, int wave)
-//it prowls along the top of the screen until there's a pickup, then races the player to it and carries it off.
+void choose_thief_target(alien_data *alien, const player_data *player)
+//anywhere on the screen, as long as it's a decent way from where it is now. It's after pickups, not a fight, so it stays clear of the player.
+{
+    int tries = 0;
+
+    do
+    {
+        alien->target_x = rnd_upto(screen_width() - bitmap_width(alien->bmp));
+        alien->target_y = rnd_upto(screen_height() - bitmap_height(alien->bmp));
+        tries ++;
+    } while (tries < 10 && (hypot(alien->target_x - alien->x, alien->target_y - alien->y) < 200 || hypot(alien->target_x - player->x, alien->target_y - player->y) < 180));
+}
+
+void update_thief(alien_data *alien, const player_data *player, item_data *item, int wave)
+//it floats all over the screen until there's a pickup, then races the player to it and carries it off.
 //Whatever it gets is gone for good, even if it's shot on the way out.
 {
     float across, down, distance;
@@ -1905,7 +1939,7 @@ void update_thief(alien_data *alien, item_data *item, int wave)
             alien->frames = 0;
             alien->x = rnd_upto(screen_width() - bitmap_width(alien->bmp));
             alien->y = -bitmap_height(alien->bmp);
-            alien->dx = rnd_upto(2) == 0 ? 3 : -3;
+            choose_thief_target(alien, player);
             reset_timer(alien->alien_timer);
         }
         return;
@@ -1942,15 +1976,26 @@ void update_thief(alien_data *alien, item_data *item, int wave)
     }
     else
     {
-        alien->x += alien->dx;
-        change_direction(alien->bmp, &alien->x, &alien->dx);
-        down = 50 + sin(alien->frames * 0.05) * 30 - alien->y;
-        alien->y += round(down > 3 ? 3 : down < -3 ? -3 : down);
+        across = alien->target_x - alien->x;
+        down = alien->target_y - alien->y;
+        distance = hypot(across, down);
+        if (distance < 12)
+        {
+            choose_thief_target(alien, player);
+        }
+        else
+        {
+            //it swerves as it goes, so it isn't easy to shoot
+            across = across / distance;
+            down = down / distance;
+            alien->x += round((across - down * sin(alien->frames * 0.12)) * speed * 0.7);
+            alien->y += round((down + across * sin(alien->frames * 0.12)) * speed * 0.7);
+        }
     }
 }
 
 void update_splitter(alien_data *alien, const player_data *player, int wave)
-//it drifts down the screen, swaying, and leans towards the player
+//it weaves down the screen in big swings, leaning towards the player
 {
     int lean;
 
@@ -1970,8 +2015,10 @@ void update_splitter(alien_data *alien, const player_data *player, int wave)
 
     alien->frames ++;
     lean = alien->x + bitmap_width(alien->bmp)/2 < player->x + bitmap_width(player->bmp)/2 ? 1 : -1;
-    alien->x += lean + round(sin(alien->frames * 0.06) * 2.5);
-    alien->y += alien->dy;
+    alien->x += lean + round(sin(alien->frames * 0.055) * 7);
+    alien->y += alien->dy + round(sin(alien->frames * 0.09) * 2);
+    if (alien->x < 0) alien->x = 0;
+    if (alien->x > screen_width() - bitmap_width(alien->bmp)) alien->x = screen_width() - bitmap_width(alien->bmp);
     if (offscreen(alien->bmp, alien->x, alien->y))
     {
         kill_alien(alien);
@@ -1979,7 +2026,7 @@ void update_splitter(alien_data *alien, const player_data *player, int wave)
 }
 
 void split(const alien_data *alien, splinter splinters[])
-//a splitter has been shot. Its three ships fly apart, then dive
+//a splitter has been shot. Its three ships fly apart, then go for the player
 {
     int i;
     int piece = 0;
@@ -1991,6 +2038,8 @@ void split(const alien_data *alien, splinter splinters[])
         {
             degrees = 90 + piece * 120; //the way each of them was already pointing
             splinters[i].active = true;
+            splinters[i].heading = degrees;
+            splinters[i].turn_frames = SPLINTER_TURN;
             splinters[i].dx = cos(degrees * DEGREES_TO_RADIANS) * 4;
             splinters[i].dy = sin(degrees * DEGREES_TO_RADIANS) * 4;
             splinters[i].x = alien->x + bitmap_width(alien->bmp)/2 + splinters[i].dx * 6;
@@ -2000,28 +2049,43 @@ void split(const alien_data *alien, splinter splinters[])
     }
 }
 
-void update_splinters(splinter splinters[], int wave)
+void update_splinters(splinter splinters[], const player_data *player, int wave)
+//they turn to face the player as they drift apart, then go straight for where the player was. They don't turn again after that.
 {
     int i;
+    float aim, turn;
+    splinter *piece;
 
     for (i = 0; i < MAX_SPLINTERS; i++)
     {
-        if (splinters[i].active)
+        piece = &splinters[i];
+        if (!piece->active)
         {
-            splinters[i].x += splinters[i].dx;
-            splinters[i].y += splinters[i].dy;
-            if (splinters[i].dy < 6 * alien_speed(wave))
+            continue;
+        }
+
+        if (piece->turn_frames > 0)
+        {
+            aim = atan2(player->y + bitmap_height(player->bmp)/2 - piece->y, player->x + bitmap_width(player->bmp)/2 - piece->x) / DEGREES_TO_RADIANS;
+            turn = fmod(aim - piece->heading, 360); //whichever way is shorter
+            if (turn > 180) turn -= 360;
+            if (turn < -180) turn += 360;
+            piece->heading += turn / piece->turn_frames; //so it's facing exactly the right way when it goes
+            piece->dx *= 0.93;
+            piece->dy *= 0.93;
+            piece->turn_frames --;
+            if (piece->turn_frames == 0)
             {
-                splinters[i].dy += 0.14;
+                piece->dx = cos(piece->heading * DEGREES_TO_RADIANS) * SPLINTER_SPEED * alien_speed(wave);
+                piece->dy = sin(piece->heading * DEGREES_TO_RADIANS) * SPLINTER_SPEED * alien_speed(wave);
             }
-            if ((splinters[i].x < 20 && splinters[i].dx < 0) || (splinters[i].x > screen_width() - 20 && splinters[i].dx > 0))
-            {
-                splinters[i].dx = -splinters[i].dx;
-            }
-            if (splinters[i].y > screen_height() + 30)
-            {
-                splinters[i].active = false;
-            }
+        }
+
+        piece->x += piece->dx;
+        piece->y += piece->dy;
+        if (piece->x < -30 || piece->x > screen_width() + 30 || piece->y < -30 || piece->y > screen_height() + 30)
+        {
+            piece->active = false;
         }
     }
 }
@@ -2057,15 +2121,16 @@ alien_kind choose_alien_kind(game_data *game)
         }
     }
 
-    if (game->introduced[thief] && game->thief_frames == 0)
-    {
-        return thief;
-    }
-
     for (i = 0; i < MAX_ALIENS; i++)
     {
         if (game->aliens[i].seen) in_play ++;
         if (game->aliens[i].alive) alive[game->aliens[i].kind] ++;
+    }
+
+    if (game->introduced[thief] && game->thief_frames == 0 && alive[thief] < (game->wave >= THIRD_THIEF_WAVE ? 3 : 2))
+    {
+        game->thief_frames = THIEF_GAP;
+        return thief;
     }
 
     kind = (alien_kind) rnd_upto(splitter + 1);
@@ -2664,8 +2729,9 @@ void hatch(game_data *game, float x, float y, alien_kind kind)
             alien->frames = 0;
             alien->x = x - bitmap_width(alien->bmp)/2;
             alien->y = y - bitmap_height(alien->bmp)/2;
-            alien->dx = kind == thief ? 3 : round((rnd_upto(3) + 1) * speed);
+            alien->dx = round((rnd_upto(3) + 1) * speed);
             alien->dy = kind == charger ? round((rnd_upto(5) + 5) * speed) : kind == splitter ? round(2 * speed) : alien->dx;
+            choose_thief_target(alien, &game->player); //only a thief uses it
             resume_timer(alien->alien_timer);
             reset_timer(alien->alien_timer);
             play_sound_effect_named("hatch");
@@ -2679,7 +2745,7 @@ void update_hatching(game_data *game)
 {
     int i, roll;
     int out = 0;
-    bool thief_out = false;
+    int thieves = 0;
     queen_data *queen = &game->boss.queen;
 
     for (i = 0; i < MAX_ALIENS; i++)
@@ -2687,7 +2753,7 @@ void update_hatching(game_data *game)
         if (game->aliens[i].alive)
         {
             out ++;
-            if (game->aliens[i].kind == thief) thief_out = true;
+            if (game->aliens[i].kind == thief) thieves ++;
         }
     }
 
@@ -2721,7 +2787,7 @@ void update_hatching(game_data *game)
         i = queen->hatching;
         roll = rnd_upto(100);
         hatch(game, game->boss.x + QUEEN_PART_X[i], game->boss.y + QUEEN_PART_Y[i] + 20,
-            roll < 40 ? charger : roll < 68 ? stalker : roll < 88 || thief_out ? splitter : thief);
+            roll < 40 ? charger : roll < 68 ? stalker : roll < 84 || thieves >= 2 ? splitter : thief);
         queen->hatching = -1;
         queen->hatch_frames = 50;
     }
@@ -2878,11 +2944,7 @@ void update_aliens(alien_data *alien, game_data *game)
             update_stalker(alien, &game->player, game->wave);
         break;
         case thief:
-            update_thief(alien, &game->items, game->wave);
-            if (alien->alive)
-            {
-                game->thief_frames = THIEF_GAP;
-            }
+            update_thief(alien, &game->player, &game->items, game->wave);
         break;
         case splitter:
             update_splitter(alien, &game->player, game->wave);
@@ -2912,7 +2974,7 @@ void spawn_boss_fight_item(item_data *item)
     reset_timer(item->item_timer);
 }
 
-void update_items(item_data *item, bool boss_fight)
+void update_items(item_data *item, bool boss_fight, bool thieves)
 //If i decide to add more than 2 powerups, use case statement instead of if.
 {
 
@@ -2925,7 +2987,7 @@ void update_items(item_data *item, bool boss_fight)
                 spawn_boss_fight_item(item);
             }
         }
-        else if(timer_ticks(item->item_timer)/1000 > item->spawn_time)
+        else if(timer_ticks(item->item_timer)/1000 > (thieves ? THIEF_ITEM_GAP : item->spawn_time))
         {
             item->active = true;
             item->x = rnd_upto(screen_width());
@@ -3102,6 +3164,21 @@ void hurt_player(player_data *player)
     }
 }
 
+void check_bounced_bullets(player_data *player)
+//the player's own bullets hurt them if they bounce back
+{
+    int i;
+
+    for (i = 0; i < MAX_BULLETS; i++)
+    {
+        if (has_bounced(&player->player_bullet[i]) && player->alive && bullet_hit_player(player, &player->player_bullet[i]))
+        {
+            player->player_bullet[i].active = false;
+            hurt_player(player);
+        }
+    }
+}
+
 bool shoot_splinter(splinter *piece, bitmap bmp, bullet shots[], int count)
 //has one of these shots hit it? If so, that's the end of both of them
 {
@@ -3158,6 +3235,15 @@ bool boss_touches(const boss_data *boss, bitmap bmp, int x, int y)
         || bitmap_collision(eye, boss->x - bitmap_width(eye)/2, boss->y - bitmap_height(eye)/2, bmp, x, y);
 }
 
+void play_hit_sound(const boss_data *boss)
+//the eye is metal, and the worm and the queen aren't. There are three of each, so that it doesn't get repetitive.
+{
+    static const char *metal[] = {"hit_metal1", "hit_metal2", "hit_metal3"};
+    static const char *flesh[] = {"hit_flesh1", "hit_flesh2", "hit_flesh3"};
+
+    play_sound_effect_named((boss->kind == eye_boss ? metal : flesh)[rnd_upto(3)]);
+}
+
 void hit_boss(boss_data *boss, bullet shots[], int count)
 //
 // Each of the player's shots that has hit the boss is used up and takes one off its health
@@ -3172,7 +3258,7 @@ void hit_boss(boss_data *boss, bullet shots[], int count)
             shots[i].active = false;
             boss->health --;
             boss->hurt_frames = 4;
-            play_sound_effect_named("shield_impact");
+            play_hit_sound(boss);
 
             if (boss->health == boss->most_health/2) //boss_is_angry() from here on
             {
@@ -3222,7 +3308,7 @@ void hit_worm(boss_data *boss, bullet shots[], int count, bool can_bounce)
     for (i = 0; i < count; i++)
     {
         if (shots[i].active && boss->health > 0
-            && !(can_bounce && shots[i].dy < 0) //already bounced
+            && !(can_bounce && has_bounced(&shots[i]))
             && worm_touches(worm, shots[i].bmp, shots[i].x, shots[i].y, &piece))
         {
             if (piece >= 0)
@@ -3231,7 +3317,7 @@ void hit_worm(boss_data *boss, bullet shots[], int count, bool can_bounce)
                 boss->health --;
                 worm->pieces[piece].health --;
                 worm->pieces[piece].hurt_frames = 4;
-                play_sound_effect_named("shield_impact");
+                play_hit_sound(boss);
                 if (worm->pieces[piece].health <= 0)
                 {
                     destroy_worm_piece(boss, piece);
@@ -3243,7 +3329,7 @@ void hit_worm(boss_data *boss, bullet shots[], int count, bool can_bounce)
                 boss->health --;
                 worm->head_health --;
                 boss->hurt_frames = 4;
-                play_sound_effect_named("shield_impact");
+                play_hit_sound(boss);
             }
             else if (can_bounce)
             {
@@ -3304,7 +3390,7 @@ void hit_queen(boss_data *boss, bullet shots[], int count, bool can_bounce)
 
     for (i = 0; i < count; i++)
     {
-        if (!shots[i].active || boss->health <= 0 || (can_bounce && shots[i].dy < 0)) //the last one means it has already bounced
+        if (!shots[i].active || boss->health <= 0 || (can_bounce && has_bounced(&shots[i])))
         {
             continue;
         }
@@ -3320,7 +3406,7 @@ void hit_queen(boss_data *boss, bullet shots[], int count, bool can_bounce)
                 boss->health --;
                 queen->health[part] --;
                 queen->hurt_frames[part] = 4;
-                play_sound_effect_named("shield_impact");
+                play_hit_sound(boss);
                 if (queen->health[part] <= 0)
                 {
                     add_blast(boss, boss->x + QUEEN_PART_X[part], boss->y + QUEEN_PART_Y[part]);
@@ -3499,7 +3585,7 @@ void update_game(game_data *game)
     {
         game->thief_frames --;
     }
-    update_splinters(game->splinters, game->wave);
+    update_splinters(game->splinters, &game->player, game->wave);
     check_splinter_collisions(game->splinters, &game->player, &game->bomb, &game->score);
 
     if (skip_first_boss && game->fight == 0 && seconds >= 1)
@@ -3525,6 +3611,8 @@ void update_game(game_data *game)
     check_boss_collision(&game->boss, &game->player, &game->bomb);
     check_boss_collision(&game->partner, &game->player, &game->bomb);
 
+    check_bounced_bullets(&game->player);
+
     //the fight's over once everything that turned up for it is dead
     if (game->boss.state == boss_gone && (game->partner.state == boss_gone || !boss_is_here(&game->partner)))
     {
@@ -3542,7 +3630,7 @@ void update_game(game_data *game)
     //nothing new drops while the player is choosing, for the same reason
     if (game->boss.state != boss_reward || game->items.active)
     {
-        update_items(&game->items, boss_is_attacking(&game->boss) || boss_is_attacking(&game->partner));
+        update_items(&game->items, boss_is_attacking(&game->boss) || boss_is_attacking(&game->partner), game->introduced[thief]);
     }
     check_item_collision(&game->items, &game->player, &game->score);
 

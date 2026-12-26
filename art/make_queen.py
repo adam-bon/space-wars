@@ -308,5 +308,6 @@ def crown():
 
 
 jobs = {f.__name__: f for f in (body, sac, gun, heart, spit, crown)}
-for name in sys.argv[1:] or jobs:
-    jobs[name]()
+if __name__ == "__main__":
+    for name in sys.argv[1:] or jobs:
+        jobs[name]()
