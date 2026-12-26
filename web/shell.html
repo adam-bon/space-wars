@@ -177,10 +177,8 @@
       if ((TEST || V2) && /[?&]boss\b/.test(location.search)) Module._set_boss_time(5);
       if ((TEST || V2) && /[?&]worm\b/.test(location.search)) Module._skip_to_worm();
       // The later fights start 5 seconds in, with the sort of gear a player has by then.
-      if ((TEST || V2) && /[?&]eye2\b/.test(location.search)) Module._start_from(355, 2, 5, 5, 5, 40);
-      if ((TEST || V2) && /[?&]worm2\b/.test(location.search)) Module._start_from(475, 3, 7, 7, 8, 50);
-      if ((TEST || V2) && /[?&]both\b/.test(location.search)) Module._start_from(595, 4, 7, 10, 14, 60);
-      if (V2 && /[?&]queen\b/.test(location.search)) Module._start_from(717, 5, 7, 10, 14, 60);
+      if ((TEST || V2) && /[?&]both\b/.test(location.search)) Module._start_from(355, 2, 3, 5, 5, 40);
+      if (V2 && /[?&]queen\b/.test(location.search)) Module._start_from(475, 3, 7, 7, 8, 50);
       if (V2 && /[?&]thief\b/.test(location.search)) Module._start_from(121, 1, 1, 3, 2, 25);
       if (V2 && /[?&]splitter\b/.test(location.search)) Module._start_from(180, 1, 1, 3, 2, 25);
     },

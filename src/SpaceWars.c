@@ -54,8 +54,8 @@
 #define THIEF_GAP 900         //frames between one thief going and the next one coming
 #define MAX_SPLINTERS 45
 #define SPLINTER_ANGLES 24    //how many pictures make a full turn
+#define LAST_WAVE_TIME 30     //once the last boss has been, a new wave comes this often instead
 #define FIGHT_GAP 120         //after the first two, there's another boss fight every 2 minutes
-#define FIRST_DOUBLE_FIGHT 4  //counting from 0. From this one on, both bosses come at once
 
 //For the test site: start part of the way through a game (see lib/tuning.c)
 int start_seconds = 0;
@@ -84,24 +84,21 @@ int boss_time = 120;          //how many seconds into the game the boss arrives
 #define WORM_PIECES 12            //how many pieces its body starts with
 #define WORM_PIECE_HEALTH 4
 #define WORM_HEAD_HEALTH 12
-#define MAX_WORM_PIECES 24        //it comes back longer
 #define WORM_NECK 64              //how far the first piece is behind the middle of the head
 #define WORM_SPACING 44           //and how far apart the pieces are
 #define TRAIL_STEP 2              //the worm remembers where its head has been, with a point every 2 pixels
-#define TRAIL_POINTS 600
+#define TRAIL_POINTS 400
 #define WORM_ANGLES 36            //how many pictures make a full turn
 #define MAX_BLASTS 24
 
-#define QUEEN_FIGHT 5             //counting from 0, so it's at 12 minutes
-#define QUEEN_RETURN 5            //and she's back every 5 fights after that
 #define QUEEN_REWARD 20000
 #define QUEEN_SACS 4              //egg sacs, which hatch into aliens
 #define QUEEN_GUNS 4
 #define QUEEN_HEART (QUEEN_SACS + QUEEN_GUNS)
 #define QUEEN_PARTS (QUEEN_HEART + 1)
-#define SAC_HEALTH 10
-#define GUN_HEALTH 11
-#define HEART_HEALTH 52
+#define SAC_HEALTH 8
+#define GUN_HEALTH 8
+#define HEART_HEALTH 42
 #define HEART_ATTACK 170          //how many frames each of her last attacks goes for
 #define HEART_REST 90             //and how long she stops for after it. That's the time to shoot. It's shorter once she's half dead
 #define HEART_SHORT_REST 55
@@ -256,10 +253,8 @@ typedef struct worm_data {
     float trail_x[TRAIL_POINTS], trail_y[TRAIL_POINTS];
     int trail_newest;
     float trail_left;                   //how far the head has gone since the newest point
-    worm_piece pieces[MAX_WORM_PIECES];
+    worm_piece pieces[WORM_PIECES];
     int piece_count;
-    int most_pieces;                    //how many it started with
-    int piece_health;                   //and how much health each of them had
     int head_health;
 } worm_data;
 
@@ -292,6 +287,8 @@ typedef struct queen_data {
 
 typedef enum boss_kind {eye_boss, worm_boss, queen_boss} boss_kind;
 
+typedef enum boss_fight {eye_fight, worm_fight, both_fight, queen_fight, fight_count} boss_fight; //the order they come in
+
 typedef struct boss_data {
 //
 // The boss that's in the game now. The first is blades that spin around an eye, firing a spiral of shots. The second is the worm.
@@ -301,7 +298,6 @@ typedef struct boss_data {
     bitmap blades[BOSS_FRAMES];     //the blades at each angle
     int x, y;                       //the middle of the boss
     int dx;                         //an x movement
-    int tier;                       //0 the first time it's in the game, and higher each time it comes back
     int health;
     int most_health;
     int reward;                     //how many points it's worth
@@ -682,18 +678,17 @@ void setup_bomb(bomb_data *bomb)
     }
 }
 
-void setup_eye(boss_data *boss, int tier)
+void setup_eye(boss_data *boss)
 //turn the boss into the eye, waiting above the screen
 {
     int i;
     static bitmap blades[BOSS_FRAMES]; //only made once, however many games get played
 
     boss->kind = eye_boss;
-    boss->tier = tier;
     boss->x = screen_width()/2;
     boss->y = -bitmap_height(bitmap_named("boss"));
     boss->dx = 2;
-    boss->health = BOSS_HEALTH * (1 + tier);
+    boss->health = BOSS_HEALTH;
     boss->most_health = boss->health;
     boss->hurt_frames = 0;
     boss->rage_frames = 0;
@@ -710,15 +705,13 @@ void setup_eye(boss_data *boss, int tier)
     }
 }
 
-void setup_queen(boss_data *boss, int tier)
+void setup_queen(boss_data *boss)
 //turn the boss into the queen, waiting above the screen
 {
     int i;
-    float tougher = 1 + 0.5 * tier;
     queen_data *queen = &boss->queen;
 
     boss->kind = queen_boss;
-    boss->tier = tier;
     boss->x = screen_width()/2;
     boss->y = -bitmap_height(bitmap_named("queen"))/2 - 10;
     boss->dx = 1;
@@ -736,7 +729,7 @@ void setup_queen(boss_data *boss, int tier)
     queen->ribs = 0;
     for (i = 0; i < QUEEN_PARTS; i++)
     {
-        queen->health[i] = (i < QUEEN_SACS ? SAC_HEALTH : i < QUEEN_HEART ? GUN_HEALTH : HEART_HEALTH) * tougher;
+        queen->health[i] = i < QUEEN_SACS ? SAC_HEALTH : i < QUEEN_HEART ? GUN_HEALTH : HEART_HEALTH;
         queen->hurt_frames[i] = 0;
         boss->health += queen->health[i];
     }
@@ -748,7 +741,7 @@ void setup_boss(boss_data *boss)
 {
     int i;
 
-    setup_eye(boss, 0);
+    setup_eye(boss);
     boss->state = boss_waiting;
     boss->frames = 0;
     boss->reward = BOSS_REWARD;
@@ -766,14 +759,13 @@ void setup_boss(boss_data *boss)
     }
 }
 
-void setup_worm(boss_data *boss, int tier)
-//turn the boss into the worm, stretched out in a line off the left of the screen. It's longer and tougher each time it comes back
+void setup_worm(boss_data *boss)
+//turn the boss into the worm, stretched out in a line off the left of the screen.
 {
     int i;
     worm_data *worm = &boss->worm;
 
     boss->kind = worm_boss;
-    boss->tier = tier;
     boss->hurt_frames = 0;
     boss->touch_frames = 0;
 
@@ -788,15 +780,9 @@ void setup_worm(boss_data *boss, int tier)
     worm->coil_frames = 0;
     worm->trail_newest = 0;
     worm->trail_left = 0;
-    worm->most_pieces = WORM_PIECES + 4 * tier;
-    if (worm->most_pieces > MAX_WORM_PIECES)
-    {
-        worm->most_pieces = MAX_WORM_PIECES;
-    }
-    worm->piece_count = worm->most_pieces;
-    worm->piece_health = WORM_PIECE_HEALTH + tier;
-    worm->head_health = WORM_HEAD_HEALTH * (1 + tier);
-    boss->health = worm->piece_count * worm->piece_health + worm->head_health;
+    worm->piece_count = WORM_PIECES;
+    worm->head_health = WORM_HEAD_HEALTH;
+    boss->health = WORM_PIECES * WORM_PIECE_HEALTH + WORM_HEAD_HEALTH;
     boss->most_health = boss->health;
 
     for (i = 0; i < TRAIL_POINTS; i++)
@@ -808,7 +794,7 @@ void setup_worm(boss_data *boss, int tier)
 
     for (i = 0; i < worm->piece_count; i++)
     {
-        worm->pieces[i].health = worm->piece_health;
+        worm->pieces[i].health = WORM_PIECE_HEALTH;
         worm->pieces[i].hurt_frames = 0;
         worm->pieces[i].distance = WORM_NECK + i * WORM_SPACING;
     }
@@ -1156,32 +1142,6 @@ int fight_time(int fight)
     return fight == 0 ? boss_time : worm_time + (fight - 1) * FIGHT_GAP;
 }
 
-int queens_before(int fight)
-//how many times has the queen been, before this fight?
-{
-    return fight <= QUEEN_FIGHT ? 0 : (fight - QUEEN_FIGHT - 1) / QUEEN_RETURN + 1;
-}
-
-bool is_queen_fight(int fight)
-{
-    return fight >= QUEEN_FIGHT && (fight - QUEEN_FIGHT) % QUEEN_RETURN == 0;
-}
-
-int fight_tier(int fight, boss_kind kind)
-//how tough a boss is in this fight: each of them alone, then each of them again but tougher. When they start coming
-//together, they're back to how they were at first, because two at once is hard enough. Then they take turns to get tougher.
-{
-    if (fight < FIRST_DOUBLE_FIGHT)
-    {
-        return fight / 2;
-    }
-    if (kind == queen_boss)
-    {
-        return queens_before(fight);
-    }
-    return (fight - queens_before(fight) - FIRST_DOUBLE_FIGHT + (kind == worm_boss ? 1 : 0)) / 2;
-}
-
 bool boss_is_attacking(const boss_data *boss)
 {
     return boss->state == boss_arriving || boss->state == boss_fighting;
@@ -1398,7 +1358,7 @@ void draw_worm(const boss_data *boss)
         {
             core = "worm_core_hit";
         }
-        else if (worm->pieces[i].health <= worm->piece_health/2)
+        else if (worm->pieces[i].health <= WORM_PIECE_HEALTH/2)
         {
             core = "worm_core_hurt"; //nearly gone
         }
@@ -2140,27 +2100,24 @@ void start_boss_fight(game_data *game)
 //sound the alarm, clear the screen of aliens, and stop the clocks so that the waves carry on from here after the fight
 {
     int i;
-    int eye_tier = fight_tier(game->fight, eye_boss);
-    int worm_tier = fight_tier(game->fight, worm_boss);
 
-    if (is_queen_fight(game->fight))
+    switch (game->fight)
     {
-        setup_queen(&game->boss, fight_tier(game->fight, queen_boss));
-    }
-    else if (game->fight >= FIRST_DOUBLE_FIGHT)
-    {
-        setup_eye(&game->boss, eye_tier);
-        setup_worm(&game->partner, worm_tier);
-        game->partner.state = boss_warning;
-        game->partner.frames = 0;
-    }
-    else if (game->fight % 2 == 0)
-    {
-        setup_eye(&game->boss, eye_tier);
-    }
-    else
-    {
-        setup_worm(&game->boss, worm_tier);
+        case eye_fight:
+            setup_eye(&game->boss);
+        break;
+        case worm_fight:
+            setup_worm(&game->boss);
+        break;
+        case both_fight:
+            setup_eye(&game->boss);
+            setup_worm(&game->partner);
+            game->partner.state = boss_warning;
+            game->partner.frames = 0;
+        break;
+        default:
+            setup_queen(&game->boss);
+        break;
     }
 
     game->boss.state = boss_warning;
@@ -2407,7 +2364,7 @@ void move_worm(boss_data *boss, const player_data *player)
     int i;
     float want, turn, difference;
     worm_data *worm = &boss->worm;
-    float speed = 2.4 + 0.3 * boss->tier + 1.8 * (worm->most_pieces - worm->piece_count) / worm->most_pieces;
+    float speed = 2.4 + (WORM_PIECES - worm->piece_count) * 0.15;
     float most_turn = speed * 0.8;
 
     worm->target_frames --;
@@ -2489,7 +2446,7 @@ void update_worm(boss_data *boss, const player_data *player)
             boss->frames = 0;
         }
     }
-    else if (boss->frames % (boss->tier < 3 ? 100 - 20 * boss->tier : 40) == 0 && worm->piece_count > 0)
+    else if (boss->frames % 100 == 0 && worm->piece_count > 0)
     {
         //one of its pieces shoots at the player
         piece = rnd_upto(worm->piece_count);
@@ -2559,7 +2516,7 @@ void fire_queen_shots(boss_data *boss, const player_data *player)
     queen_data *queen = &boss->queen;
     int f = queen->stage_frames;
     int middle_y = boss->y + QUEEN_PART_Y[QUEEN_HEART] + 40;
-    float speed = 3.6 + 0.4 * boss->tier;
+    float speed = 3.6;
     float aim = atan2(player->y + 44 - middle_y, player->x + 43 - boss->x) / DEGREES_TO_RADIANS;
     float gun_x, gun_y;
     int attack;
@@ -2741,7 +2698,7 @@ void update_hatching(game_data *game)
     if (queen->hatching < 0)
     {
         queen->hatch_frames --;
-        if (queen->hatch_frames <= 0 && out < MOST_HATCHED + game->boss.tier)
+        if (queen->hatch_frames <= 0 && out < MOST_HATCHED)
         {
             i = rnd_upto(QUEEN_SACS);
             if (queen->stage == queen_heart)
@@ -2797,16 +2754,14 @@ void update_boss(boss_data *boss, const player_data *player)
 //move the boss and its shots. The first boss fires spirals. The gaps between the shots have to stay wide enough for the player's ship.
 {
     int i;
-    int extra = boss->tier < 3 ? boss->tier : 3;    //it has another spiral each time it comes back, up to a point
-    int arms = 2 + extra;               //how many spirals at once
-    int delay_frames = 8 + 2 * extra;   //how many frames between shots
-    float spin = 3;                     //how many degrees it turns each frame
-    float shot_speed = BOSS_SHOT_SPEED + 0.4 * boss->tier;
+    int arms = 2;           //how many spirals at once
+    int delay_frames = 8;   //how many frames between shots
+    float spin = 3;         //how many degrees it turns each frame
 
     if (boss_is_angry(boss)) //it turns the other way and adds another spiral
     {
-        arms = 3 + extra;
-        delay_frames = 10 + 2 * extra;
+        arms = 3;
+        delay_frames = 10;
         spin = -2.4;
     }
 
@@ -2853,11 +2808,11 @@ void update_boss(boss_data *boss, const player_data *player)
             boss->y = 160 + round(sin(boss->frames * 0.03) * 25);
             if (boss->x < 150)
             {
-                boss->dx = 2 + extra;
+                boss->dx = 2;
             }
             else if (boss->x > screen_width() - 150)
             {
-                boss->dx = -2 - extra;
+                boss->dx = -2;
             }
             if (boss->frames % delay_frames == 0 && boss->rage_frames == 0)
             {
@@ -2866,7 +2821,7 @@ void update_boss(boss_data *boss, const player_data *player)
                     float degrees = boss->angle + i * 360 / arms;
 
                     //from the edge of the eye
-                    fire_boss_shot(boss, boss->x + cos(degrees * DEGREES_TO_RADIANS) * 50, boss->y + sin(degrees * DEGREES_TO_RADIANS) * 50, degrees, shot_speed);
+                    fire_boss_shot(boss, boss->x + cos(degrees * DEGREES_TO_RADIANS) * 50, boss->y + sin(degrees * DEGREES_TO_RADIANS) * 50, degrees, BOSS_SHOT_SPEED);
                 }
             }
         break;
@@ -3552,7 +3507,7 @@ void update_game(game_data *game)
         start_boss_fight(game);
         drop_power_ups(game);
     }
-    else if (!boss_is_here(&game->boss) && seconds >= fight_time(game->fight))
+    else if (!boss_is_here(&game->boss) && game->fight < fight_count && seconds >= fight_time(game->fight))
     {
         start_boss_fight(game);
     }
@@ -3601,6 +3556,10 @@ void update_game(game_data *game)
         if (seconds >= ENDLESS_TIME)
         {
             game->wave = 5 + (seconds - ENDLESS_TIME) / WAVE_TIME;
+            if (game->fight == fight_count) //there are no more bosses, so it's up to the aliens now
+            {
+                game->wave = 5 + (fight_time(queen_fight) - ENDLESS_TIME) / WAVE_TIME + (seconds - fight_time(queen_fight)) / LAST_WAVE_TIME;
+            }
         }
         if(timer_ticks(game->score_timer)/1000 > SCORE_TIME_DELAY)
         {
