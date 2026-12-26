@@ -1,5 +1,5 @@
 {
- "version": "8384cc551eee",
+ "version": "811e20486002",
  "images": [
   "alienbullet.png",
   "ammo.png",
@@ -15,6 +15,7 @@
   "boss_pupil@2x.png",
   "boss_shot@2x.png",
   "charger.png",
+  "crown@2x.png",
   "gameover@2x.png",
   "menu@2x.png",
   "player.png",
@@ -22,6 +23,19 @@
   "power_bomb@2x.png",
   "power_rapid@2x.png",
   "power_shield@2x.png",
+  "queen@2x.png",
+  "queen_gun@2x.png",
+  "queen_gun_dead@2x.png",
+  "queen_gun_hit@2x.png",
+  "queen_gun_shut@2x.png",
+  "queen_heart@2x.png",
+  "queen_heart_hit@2x.png",
+  "queen_ribs_left@2x.png",
+  "queen_ribs_right@2x.png",
+  "queen_sac@2x.png",
+  "queen_sac_burst@2x.png",
+  "queen_sac_hit@2x.png",
+  "queen_shot@2x.png",
   "shield.png",
   "shooter.png",
   "small_shield.png",
@@ -47,9 +61,12 @@
   "clink.wav",
   "explosion.wav",
   "game_over.wav",
+  "hatch.wav",
   "laser_recharge.wav",
+  "roar.wav",
   "shield_active.wav",
   "shield_impact.wav",
-  "steal.wav"
+  "steal.wav",
+  "victory.wav"
  ]
 }
