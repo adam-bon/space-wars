@@ -35,10 +35,19 @@ for kind in images fonts sounds; do
     cp "$f" "$OUT/Resources/$kind/$(basename "$f" | tr 'A-Z' 'a-z')"
   done
 done
+# The version changes whenever a file does. The page adds it to every address, so
+# that browsers can't mix files they saved earlier with new ones.
 python3 - "$OUT/Resources" > "$OUT/Resources/manifest.json" <<'EOF'
-import json, os, sys
+import hashlib, json, os, sys
 root = sys.argv[1]
-print(json.dumps({k: sorted(os.listdir(os.path.join(root, k))) for k in ("images", "fonts", "sounds")}, indent=1))
+manifest = {k: sorted(os.listdir(os.path.join(root, k))) for k in ("images", "fonts", "sounds")}
+digest = hashlib.sha256()
+for kind, names in manifest.items():
+    for name in names:
+        digest.update(name.encode())
+        with open(os.path.join(root, kind, name), "rb") as f:
+            digest.update(f.read())
+print(json.dumps({"version": digest.hexdigest()[:12], **manifest}, indent=1))
 EOF
 cp high_scores.dat "$OUT/high_scores.dat"
 touch "$OUT/.nojekyll"

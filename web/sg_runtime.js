@@ -51,10 +51,11 @@ var SG = {
 // ---------------------------------------------------------------- loading
 
 SG.resourceUrl = function (folder, file) {
-  return 'Resources/' + folder + '/' + file.toLowerCase();
+  return 'Resources/' + folder + '/' + file.toLowerCase() + '?v=' + SG.version;
 };
 
 SG.loadAll = async function (manifest, onProgress) {
+  SG.version = manifest.version;
   var jobs = [];
   var done = 0;
   var total = manifest.images.length + manifest.fonts.length + manifest.sounds.length;

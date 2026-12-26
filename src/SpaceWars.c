@@ -134,6 +134,7 @@ typedef struct player_data {
     enum power_kind power;              //the power-up from beating the boss
     int power_frames;                   //how far along the next free shield or bomb is
     int fire_cooldown;                  //how many frames until rapid fire can shoot again
+    bool fire_pressed;                  //has fire just been pressed? This is how a power-up gets picked
     bool alive;                         //is the player alive?
 
 } player_data;
@@ -155,7 +156,6 @@ typedef struct power_up {
 //
     enum power_kind kind;
     float x, y;     //the middle of it
-    bool ready;     //can it be picked up yet?
 } power_up;
 
 typedef struct boss_data {
@@ -174,6 +174,7 @@ typedef struct boss_data {
     float angle;                    //how far round the blades are, in degrees
     boss_shot shots[MAX_BOSS_SHOTS];
     power_up choices[POWER_CHOICES]; //its reward
+    int hovered;                     //which of them the player is on, or -1
 } boss_data;
 
 typedef struct high_score{
@@ -433,6 +434,7 @@ void setup_player(player_data *player)
     player->power = no_power;
     player->power_frames = 0;
     player->fire_cooldown = 0;
+    player->fire_pressed = false;
 
     for (i = 0; i < MAX_BULLETS; i++)
     {
@@ -630,7 +632,7 @@ void fire_bomb(bomb_data *bomb, player_data *player)
     }
 }
 
-void handle_input(player_data *player, bomb_data *bomb)
+void handle_input(player_data *player, bomb_data *bomb, bool can_shoot)
 {
 //if the mouse is on the screen, set the player position to the mouse, otherwise limit it to the edge of the screen. Without this, that player can
 //hide half of their ship off the screen to dodge bullets    
@@ -677,12 +679,18 @@ void handle_input(player_data *player, bomb_data *bomb)
     fire_key = key_down(VK_SPACE);
     bomb_key = key_down(VK_LCTRL) || key_down(VK_RCTRL) || key_down(VK_LMETA) || key_down(VK_RMETA);
 
+    player->fire_pressed = mouse_clicked(LEFT_BUTTON) || (fire_key && !player->fire_key_held);
+
     if (player->fire_cooldown > 0)
     {
         player->fire_cooldown --;
     }
 
-    if (player->power == rapid_fire)
+    if (!can_shoot)
+    {
+        //no shooting while there's a power-up to choose
+    }
+    else if (player->power == rapid_fire)
     {
         //keeps firing for as long as the button or key is held
         if ((mouse_down(LEFT_BUTTON) || mouse_clicked(LEFT_BUTTON) || fire_key) && player->fire_cooldown == 0)
@@ -691,12 +699,12 @@ void handle_input(player_data *player, bomb_data *bomb)
             player->fire_cooldown = RAPID_FIRE_FRAMES;
         }
     }
-    else if (mouse_clicked(LEFT_BUTTON) || (fire_key && !player->fire_key_held))
+    else if (player->fire_pressed)
     {
         fire_player_bullet(player->player_bullet, player);
     }
 
-    if (mouse_clicked(RIGHT_BUTTON) || (bomb_key && !player->bomb_key_held))
+    if (can_shoot && (mouse_clicked(RIGHT_BUTTON) || (bomb_key && !player->bomb_key_held)))
     {
         fire_bomb(bomb, player);
     }
@@ -841,22 +849,32 @@ const char *power_effect(power_kind kind)
 }
 
 void draw_choices(const boss_data *boss)
-//render the power-ups to choose from, bobbing gently, with what they do
+//render the power-ups to choose from, bobbing gently, with what they do. The one the player is on is bigger.
 {
+    static bitmap big[bomb_factory + 1]; //only made once
     int i;
 
-    draw_text_centred(boss->frames < 90 ? "+1000" : "CHOOSE ONE", ColorYellow, 60, 400, 130);
+    draw_text_centred(boss->frames < 90 ? "+1000" : "CHOOSE ONE", ColorYellow, 60, 400, 110);
+    if (boss->frames > POWER_FLY_FRAMES)
+    {
+        draw_text_centred("Fly onto one and press Space", ColorWhite, 20, 400, 185);
+    }
 
     for (i = 0; i < POWER_CHOICES; i++)
     {
         const power_up *choice = &boss->choices[i];
+        bool hovered = i == boss->hovered;
 
-        draw_centred(power_bitmap(choice->kind), choice->x, choice->y + sin(boss->frames * 0.06 + i) * 4);
+        if (!big[choice->kind])
+        {
+            big[choice->kind] = rotate_scale_bitmap(power_bitmap(choice->kind), 0, 1.4);
+        }
+        draw_centred(hovered ? big[choice->kind] : power_bitmap(choice->kind), choice->x, choice->y + sin(boss->frames * 0.06 + i) * 4);
 
         if (boss->frames > POWER_FLY_FRAMES)
         {
-            draw_text_centred(power_name(choice->kind), ColorYellow, 24, choice->x, choice->y + 42);
-            draw_text_centred(power_effect(choice->kind), ColorWhite, 16, choice->x, choice->y + 70);
+            draw_text_centred(power_name(choice->kind), hovered ? ColorWhite : ColorYellow, 24, choice->x, choice->y + 46);
+            draw_text_centred(power_effect(choice->kind), ColorWhite, 16, choice->x, choice->y + 74);
         }
     }
 }
@@ -1271,6 +1289,7 @@ void drop_power_ups(game_data *game)
 
     game->boss.state = boss_reward;
     game->boss.frames = 0;
+    game->boss.hovered = -1;
     game->score += BOSS_REWARD;
     game->player.shield += 1;
     play_sound_effect_named("shield_active");
@@ -1280,7 +1299,6 @@ void drop_power_ups(game_data *game)
         game->boss.choices[i].kind = (power_kind) (rapid_fire + i);
         game->boss.choices[i].x = game->boss.x;
         game->boss.choices[i].y = game->boss.y;
-        game->boss.choices[i].ready = false;
     }
 }
 
@@ -1336,12 +1354,13 @@ void take_power_up(game_data *game, power_kind kind)
 }
 
 void update_choices(game_data *game)
-//move the power-ups into place, and check whether the player has picked one
+//move the power-ups into place, then let the player take the one they're on by pressing fire
 {
     int i;
-    bool touching;
     bitmap bmp;
     power_up *choice;
+
+    game->boss.hovered = -1;
 
     for (i = 0; i < POWER_CHOICES; i++)
     {
@@ -1353,21 +1372,15 @@ void update_choices(game_data *game)
             choice->x += (180 + i * 220 - choice->x) * 0.12;
             choice->y += (280 - choice->y) * 0.12;
         }
-        else
+        else if (bitmap_collision(game->player.bmp, game->player.x, game->player.y, bmp, choice->x - bitmap_width(bmp)/2, choice->y - bitmap_height(bmp)/2))
         {
-            touching = bitmap_collision(game->player.bmp, game->player.x, game->player.y, bmp, choice->x - bitmap_width(bmp)/2, choice->y - bitmap_height(bmp)/2);
-
-            //one that floats into the player doesn't count until they've moved off it, so nobody picks one by accident
-            if (!touching)
-            {
-                choice->ready = true;
-            }
-            else if (choice->ready)
-            {
-                take_power_up(game, choice->kind);
-                return;
-            }
+            game->boss.hovered = i;
         }
+    }
+
+    if (game->boss.hovered >= 0 && game->player.fire_pressed)
+    {
+        take_power_up(game, game->boss.choices[game->boss.hovered].kind);
     }
 }
 
@@ -2084,7 +2097,7 @@ void new_game(game_data *main_game_data)
     {
         if(main_game_data->player.alive)
         {
-            handle_input(&main_game_data->player, &main_game_data->bomb);
+            handle_input(&main_game_data->player, &main_game_data->bomb, main_game_data->boss.state != boss_reward);
             update_game(main_game_data);
             draw_game(main_game_data);
             refresh_screen_restrict_fps(60);

@@ -2,3 +2,4 @@ art/*.png
 art/watermarked/
 build_spacewars.o
 keepsakes/
+__pycache__/

@@ -172,7 +172,7 @@
       addRunDependency('swingame-assets');
       (async function () {
         try {
-          var manifest = await (await fetch('Resources/manifest.json')).json();
+          var manifest = await (await fetch('Resources/manifest.json', { cache: 'no-cache' })).json();   // always check for a newer one
           await SG.loadAll(manifest, function (done, total) { bar.style.width = (100 * done / total) + '%'; });
 
           // high scores: the browser's saved copy, or the empty starting table
