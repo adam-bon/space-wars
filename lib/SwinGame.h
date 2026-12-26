@@ -83,11 +83,15 @@ color color_white(void);
 color color_grey(void);
 color color_yellow(void);
 color color_red(void);
+color color_green(void);
+color color_blue(void);
 #define ColorBlack  color_black()
 #define ColorWhite  color_white()
 #define ColorGrey   color_grey()
 #define ColorYellow color_yellow()
 #define ColorRed    color_red()
+#define ColorGreen  color_green()
+#define ColorBlue   color_blue()
 
 /* Images */
 bitmap load_bitmap_named(const char *name, const char *filename);

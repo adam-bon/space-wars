@@ -200,6 +200,8 @@ color color_white(void)  { return 0xFFFFFFFF; }
 color color_grey(void)   { return 0xFF808080; }
 color color_yellow(void) { return 0xFFFFFF00; }
 color color_red(void)    { return 0xFFFF0000; }
+color color_green(void)  { return 0xFF30E030; }
+color color_blue(void)   { return 0xFF6C8CFF; }
 
 /* ------------------------------------------------------------------ images */
 

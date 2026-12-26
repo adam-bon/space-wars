@@ -1960,7 +1960,7 @@ void draw_coop_messages(const game_data *game, const player_data *me)
     }
     else if (game->frame < 240)
     {
-        draw_text_centred(me->number == 0 ? "You're the silver ship" : "You're the gold ship", me->number == 0 ? ColorWhite : ColorYellow, 32, screen_width()/2, 230);
+        draw_text_centred(me->number == 0 ? "You're the blue ship" : "You're the green ship", me->number == 0 ? ColorBlue : ColorGreen, 32, screen_width()/2, 230);
     }
 }
 

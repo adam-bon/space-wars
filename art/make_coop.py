@@ -21,16 +21,16 @@ def save(a, name):
 
 
 def second_ship():
-    """Silver becomes gold, and blue becomes red."""
+    """The same ship, with green where the blue is. The silver stays silver."""
     a = load("Player.png")
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
-    low, high = a[..., :3].min(2), a[..., :3].max(2)
-    blue = np.clip((high - low) / np.maximum(high, 1) * 1.6, 0, 1)[..., None]      # how coloured each pixel is
-    gold = np.stack([low * 1.10 + 6, low * .80, low * .30], 2)
-    red = np.stack([high * 1.05, g * .45 + b * .10, b * .18], 2)
-    out = a.copy(); out[..., :3] = gold * (1 - blue) + red * blue
+    high = np.maximum(g, b)
+    blue = np.clip((b - r) / np.maximum(high, 1) * 3, 0, 1)[..., None]      # how blue each pixel is
+    green = np.stack([r * .85, high * 1.12 + 8, r * .75 + (g - r).clip(0) * .12], 2)
+    out = a.copy(); out[..., :3] = a[..., :3] * (1 - blue) + green * blue
     save(out, "player2.png")
 
+    # Its bullets are gold, because the aliens' are green.
     a = load("playerbullet.png")
     out = a.copy(); out[..., 0] = np.maximum(a[..., 2], a[..., 0]); out[..., 1] = a[..., 2] * .74 + a[..., 1] * .26; out[..., 2] = a[..., 0]
     save(out, "playerbullet2.png")
