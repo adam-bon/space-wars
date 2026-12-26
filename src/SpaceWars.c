@@ -53,6 +53,20 @@ int max_bombs = 1;    //how many bombs the player can carry
 #define BOSS_ITEM_TIME 3      //pickups come faster during the fight, because the player needs the ammo
 int boss_time = 120;          //how many seconds into the game the boss arrives
 
+#define WORM_PIECES 12            //how many pieces its body starts with
+#define WORM_PIECE_HEALTH 4
+#define WORM_HEAD_HEALTH 12
+#define WORM_HEALTH (WORM_PIECES * WORM_PIECE_HEALTH + WORM_HEAD_HEALTH)
+#define WORM_REWARD 2000
+#define WORM_NECK 64              //how far the first piece is behind the middle of the head
+#define WORM_SPACING 44           //and how far apart the pieces are
+#define TRAIL_STEP 2              //the worm remembers where its head has been, with a point every 2 pixels
+#define TRAIL_POINTS 400
+#define WORM_ANGLES 36            //how many pictures make a full turn
+#define MAX_BLASTS 8
+int worm_time = 240;              //how many seconds into the game the worm arrives. The clock stops during the first boss
+int skip_first_boss = 0;          //for the test site: go straight to the first boss's reward
+
 #define POWER_CHOICES 3
 #define POWER_FLY_FRAMES 60       //how long the power-ups take to float into place
 #define AMMO_DROP 5
@@ -117,7 +131,7 @@ typedef struct alien_data {
 } alien_data;
 
 
-typedef enum power_kind {no_power, rapid_fire, auto_shield, bomb_factory} power_kind; //the boss drops three power-ups. The player keeps the one they pick until they die
+typedef enum power_kind {no_power, rapid_fire, auto_shield, bomb_factory} power_kind; //beating a boss gets the player one of these. They keep them until they die
 
 typedef struct player_data {
 //
@@ -131,8 +145,9 @@ typedef struct player_data {
     int bombs;                          //how many bombs the player is carrying
     bool fire_key_held;                 //was the fire key already down last frame?
     bool bomb_key_held;                 //and the bomb key?
-    enum power_kind power;              //the power-up from beating the boss
-    int power_frames;                   //how far along the next free shield or bomb is
+    bool powers[bomb_factory + 1];      //which power-ups they have
+    int shield_frames;                  //how far along the next free shield is
+    int bomb_frames;                    //and the next free bomb
     int fire_cooldown;                  //how many frames until rapid fire can shoot again
     bool fire_pressed;                  //has fire just been pressed? This is how a power-up gets picked
     bool alive;                         //is the player alive?
@@ -152,16 +167,52 @@ typedef struct boss_shot {
 
 typedef struct power_up {
 //
-// One of the power-ups that float out of the boss when it's beaten
+// One of the power-ups that float out of a boss when it's beaten
 //
     enum power_kind kind;
     float x, y;     //the middle of it
 } power_up;
 
+typedef struct worm_piece {
+//
+// One piece of the worm's body
+//
+    int health;
+    int hurt_frames;    //how many more frames to flash for after being hit
+    float distance;     //how far behind the head it is, along the path the head took
+} worm_piece;
+
+typedef struct worm_data {
+//
+// The second boss: a head that weaves around the screen, and a body that follows the exact path it took
+//
+    float x, y;                         //the middle of the head
+    float heading;                      //which way it's going, in degrees
+    float target_x, target_y;           //where it wants to go
+    int target_frames;                  //how many more frames until it gives up and goes somewhere else
+    int moves;                          //how many places it has gone
+    bool lunging;                       //is it going for the player?
+    int coil_frames;                    //how many more frames it slows down for, jaws open, before it lunges
+    float trail_x[TRAIL_POINTS], trail_y[TRAIL_POINTS];
+    int trail_newest;
+    float trail_left;                   //how far the head has gone since the newest point
+    worm_piece pieces[WORM_PIECES];
+    int piece_count;
+    int head_health;
+} worm_data;
+
+typedef struct blast {
+    float x, y;
+    int frames;
+} blast;
+
+typedef enum boss_kind {eye_boss, worm_boss} boss_kind;
+
 typedef struct boss_data {
 //
-// The boss: blades that spin around an eye, firing a spiral of shots
+// The boss that's in the game now. The first is blades that spin around an eye, firing a spiral of shots. The second is the worm.
 //
+    enum boss_kind kind;
     enum boss_state state;
     bitmap blades[BOSS_FRAMES];     //the blades at each angle
     int x, y;                       //the middle of the boss
@@ -173,7 +224,11 @@ typedef struct boss_data {
     int touch_frames;               //how many more frames until touching it can hurt the player again
     float angle;                    //how far round the blades are, in degrees
     boss_shot shots[MAX_BOSS_SHOTS];
+    worm_data worm;
+    blast blasts[MAX_BLASTS];
     power_up choices[POWER_CHOICES]; //its reward
+    int choice_count;
+    enum power_kind picked;          //the one the player took
     int hovered;                     //which of them the player is on, or -1
 } boss_data;
 
@@ -238,6 +293,14 @@ void load_resources()
     load_bitmap_named("boss_eye_hit", "boss_eye_hit@2x.png");
     load_bitmap_named("boss_pupil", "boss_pupil@2x.png");
     load_bitmap_named("boss_shot", "boss_shot@2x.png");
+    load_bitmap_named("worm_head", "worm_head@2x.png");
+    load_bitmap_named("worm_head_open", "worm_head_open@2x.png");
+    load_bitmap_named("worm_piece", "worm_piece@2x.png");
+    load_bitmap_named("worm_tail", "worm_tail@2x.png");
+    load_bitmap_named("worm_core", "worm_core@2x.png");
+    load_bitmap_named("worm_core_hurt", "worm_core_hurt@2x.png");
+    load_bitmap_named("worm_core_hit", "worm_core_hit@2x.png");
+    load_bitmap_named("worm_shot", "worm_shot@2x.png");
     load_bitmap_named("power_rapid", "power_rapid@2x.png");
     load_bitmap_named("power_shield", "power_shield@2x.png");
     load_bitmap_named("power_bomb", "power_bomb@2x.png");
@@ -252,6 +315,7 @@ void load_resources()
     load_sound_effect_named("shield_impact", "shield_impact.wav");
     load_sound_effect_named("game_over", "game_over.wav");
     load_sound_effect_named("alarm", "alarm.wav");
+    load_sound_effect_named("clink", "clink.wav");
 }
 
 
@@ -431,8 +495,12 @@ void setup_player(player_data *player)
     player->bombs = 0;
     player->fire_key_held = false;
     player->bomb_key_held = false;
-    player->power = no_power;
-    player->power_frames = 0;
+    player->shield_frames = 0;
+    player->bomb_frames = 0;
+    for (i = no_power; i <= bomb_factory; i++)
+    {
+        player->powers[i] = false;
+    }
     player->fire_cooldown = 0;
     player->fire_pressed = false;
 
@@ -463,6 +531,7 @@ void setup_boss(boss_data *boss)
     int i;
     static bitmap blades[BOSS_FRAMES]; //only made once, however many games get played
 
+    boss->kind = eye_boss;
     boss->state = boss_waiting;
     boss->x = screen_width()/2;
     boss->y = -bitmap_height(bitmap_named("boss"));
@@ -486,6 +555,51 @@ void setup_boss(boss_data *boss)
     for (i = 0; i < MAX_BOSS_SHOTS; i++)
     {
         boss->shots[i].active = false;
+    }
+
+    for (i = 0; i < MAX_BLASTS; i++)
+    {
+        boss->blasts[i].frames = 0;
+    }
+}
+
+void setup_worm(boss_data *boss)
+//turn the boss into the worm, stretched out in a line off the left of the screen
+{
+    int i;
+    worm_data *worm = &boss->worm;
+
+    boss->kind = worm_boss;
+    boss->health = WORM_HEALTH;
+    boss->hurt_frames = 0;
+    boss->touch_frames = 0;
+
+    worm->x = -70;
+    worm->y = 150;
+    worm->heading = 0;
+    worm->target_x = 650;
+    worm->target_y = 200;
+    worm->target_frames = 300;
+    worm->moves = 0;
+    worm->lunging = false;
+    worm->coil_frames = 0;
+    worm->trail_newest = 0;
+    worm->trail_left = 0;
+    worm->piece_count = WORM_PIECES;
+    worm->head_health = WORM_HEAD_HEALTH;
+
+    for (i = 0; i < TRAIL_POINTS; i++)
+    {
+        //the points go backwards from the newest, wrapping around the end of the array
+        worm->trail_x[(TRAIL_POINTS - i) % TRAIL_POINTS] = worm->x - i * TRAIL_STEP;
+        worm->trail_y[(TRAIL_POINTS - i) % TRAIL_POINTS] = worm->y;
+    }
+
+    for (i = 0; i < WORM_PIECES; i++)
+    {
+        worm->pieces[i].health = WORM_PIECE_HEALTH;
+        worm->pieces[i].hurt_frames = 0;
+        worm->pieces[i].distance = WORM_NECK + i * WORM_SPACING;
     }
 }
 
@@ -588,6 +702,8 @@ void fire_player_bullet(bullet b[], player_data *player)
                 player->ammo --;
                 b[i].x = player->x + bitmap_width(player->bmp)/2 - 12;
                 b[i].y = player->y;
+                b[i].dx = 0; //the last shot in this slot might have bounced off the worm's head
+                b[i].dy = BULLET_SPEED;
                 break;
             
             }
@@ -690,7 +806,7 @@ void handle_input(player_data *player, bomb_data *bomb, bool can_shoot)
     {
         //no shooting while there's a power-up to choose
     }
-    else if (player->power == rapid_fire)
+    else if (player->powers[rapid_fire])
     {
         //keeps firing for as long as the button or key is held
         if ((mouse_down(LEFT_BUTTON) || mouse_clicked(LEFT_BUTTON) || fire_key) && player->fire_cooldown == 0)
@@ -848,19 +964,26 @@ const char *power_effect(power_kind kind)
     }
 }
 
+int boss_reward_points(const boss_data *boss)
+{
+    return boss->kind == worm_boss ? WORM_REWARD : BOSS_REWARD;
+}
+
 void draw_choices(const boss_data *boss)
 //render the power-ups to choose from, bobbing gently, with what they do. The one the player is on is bigger.
 {
     static bitmap big[bomb_factory + 1]; //only made once
     int i;
+    char points[12];
 
-    draw_text_centred(boss->frames < 90 ? "+1000" : "CHOOSE ONE", ColorYellow, 60, 400, 110);
+    sprintf(points, "+%d", boss_reward_points(boss));
+    draw_text_centred(boss->frames < 90 ? points : "CHOOSE ONE", ColorYellow, 60, 400, 110);
     if (boss->frames > POWER_FLY_FRAMES)
     {
         draw_text_centred("Fly onto one and press Space", ColorWhite, 20, 400, 185);
     }
 
-    for (i = 0; i < POWER_CHOICES; i++)
+    for (i = 0; i < boss->choice_count; i++)
     {
         const power_up *choice = &boss->choices[i];
         bool hovered = i == boss->hovered;
@@ -879,34 +1002,167 @@ void draw_choices(const boss_data *boss)
     }
 }
 
-void draw_power(const player_data *player)
-//render the player's power-up above their bombs, with the seconds until the next free shield or bomb
+void draw_powers(const player_data *player)
+//render the player's power-ups, stacked above their bombs, with the seconds until the next free shield or bomb
 {
     static bitmap icons[bomb_factory + 1]; //small versions, only made once
     char seconds[12];
-    int full = player->power == auto_shield ? AUTO_SHIELD_FRAMES : BOMB_FACTORY_FRAMES;
+    int kind, frames_left;
+    int y = 434;
 
-    if (player->power != no_power)
+    for (kind = rapid_fire; kind <= bomb_factory; kind++)
     {
-        if (!icons[player->power])
+        if (player->powers[kind])
         {
-            icons[player->power] = rotate_scale_bitmap(power_bitmap(player->power), 0, 0.6);
-        }
-        draw_bitmap(icons[player->power], 4, 434);
+            if (!icons[kind])
+            {
+                icons[kind] = rotate_scale_bitmap(power_bitmap(kind), 0, 0.6);
+            }
+            draw_bitmap(icons[kind], 4, y);
 
-        if (player->power_frames > 0)
-        {
-            sprintf(seconds, "%ds", (full - player->power_frames) / 60 + 1);
-            draw_text(seconds, ColorGrey, load_font("retro.ttf", 24), 50, 436);
+            frames_left = 0;
+            if (kind == auto_shield && player->shield_frames > 0) frames_left = AUTO_SHIELD_FRAMES - player->shield_frames;
+            if (kind == bomb_factory && player->bomb_frames > 0) frames_left = BOMB_FACTORY_FRAMES - player->bomb_frames;
+            if (frames_left > 0)
+            {
+                sprintf(seconds, "%ds", frames_left / 60 + 1);
+                draw_text(seconds, ColorGrey, load_font("retro.ttf", 24), 50, y + 2);
+            }
+
+            y -= 38;
         }
     }
+}
+
+bitmap worm_bitmap(const char *name, float degrees)
+//the picture of part of the worm that's turned closest to this angle. Each one is made the first time it's needed.
+{
+    static const char *names[] = {"worm_head", "worm_head_open", "worm_piece", "worm_tail"};
+    static bitmap turned[4][WORM_ANGLES];
+    int step = 360 / WORM_ANGLES;
+    int frame = (int) floor(degrees / step + 0.5) % WORM_ANGLES;
+    int i = 0;
+
+    if (frame < 0)
+    {
+        frame += WORM_ANGLES;
+    }
+    while (strcmp(names[i], name) != 0)
+    {
+        i ++;
+    }
+    if (!turned[i][frame])
+    {
+        turned[i][frame] = rotate_scale_bitmap(bitmap_named(name), frame * step, 1);
+    }
+
+    return turned[i][frame];
+}
+
+void worm_trail(const worm_data *worm, float distance, float *x, float *y)
+//where the head was this many pixels ago
+{
+    float steps = (distance - worm->trail_left) / TRAIL_STEP;
+    int newer, older;
+    float part;
+
+    if (steps < 0)
+    {
+        steps = 0;
+    }
+    if (steps > TRAIL_POINTS - 2)
+    {
+        steps = TRAIL_POINTS - 2;
+    }
+
+    newer = (worm->trail_newest - (int) steps + TRAIL_POINTS) % TRAIL_POINTS;
+    older = (newer - 1 + TRAIL_POINTS) % TRAIL_POINTS;
+    part = steps - (int) steps;
+    *x = worm->trail_x[newer] + (worm->trail_x[older] - worm->trail_x[newer]) * part;
+    *y = worm->trail_y[newer] + (worm->trail_y[older] - worm->trail_y[newer]) * part;
+}
+
+bitmap worm_piece_at(const worm_data *worm, int i, float *x, float *y)
+//where a piece of the body is, and its picture. The last piece is the tail.
+{
+    float front_x, front_y, back_x, back_y;
+
+    worm_trail(worm, worm->pieces[i].distance, x, y);
+    worm_trail(worm, worm->pieces[i].distance - 10, &front_x, &front_y);
+    worm_trail(worm, worm->pieces[i].distance + 10, &back_x, &back_y);
+
+    return worm_bitmap(i == worm->piece_count - 1 ? "worm_tail" : "worm_piece", atan2(front_y - back_y, front_x - back_x) / DEGREES_TO_RADIANS);
+}
+
+bitmap worm_head_bitmap(const worm_data *worm)
+{
+    return worm_bitmap(worm->lunging ? "worm_head_open" : "worm_head", worm->heading);
+}
+
+void draw_worm(const boss_data *boss)
+//render the worm from the tail up, so that each piece overlaps the one behind it
+{
+    int i;
+    float x, y;
+    const char *core;
+    bitmap piece;
+    const worm_data *worm = &boss->worm;
+
+    for (i = worm->piece_count - 1; i >= 0; i--)
+    {
+        piece = worm_piece_at(worm, i, &x, &y);
+        draw_centred(piece, x, y);
+
+        core = "worm_core";
+        if (worm->pieces[i].hurt_frames > 0)
+        {
+            core = "worm_core_hit";
+        }
+        else if (worm->pieces[i].health <= WORM_PIECE_HEALTH/2)
+        {
+            core = "worm_core_hurt"; //nearly gone
+        }
+        draw_centred(bitmap_named(core), x, y);
+    }
+
+    draw_centred(worm_head_bitmap(worm), worm->x, worm->y);
+
+    //with the body gone, a boil bursts out of the back of the head to show that it can be hurt now
+    if (worm->piece_count == 0)
+    {
+        core = (boss->frames / 8) % 2 == 0 ? "worm_core" : "worm_core_hurt";
+        draw_centred(bitmap_named(boss->hurt_frames > 0 ? "worm_core_hit" : core), worm->x - cos(worm->heading * DEGREES_TO_RADIANS) * 30, worm->y - sin(worm->heading * DEGREES_TO_RADIANS) * 30);
+    }
+}
+
+void draw_eye_boss(const boss_data *boss, const player_data *player)
+{
+    float look_x, look_y, distance;
+
+    draw_centred(boss_blades(boss), boss->x, boss->y);
+
+    if (boss->hurt_frames > 0 || (boss->state == boss_dying && (boss->frames / 5) % 2 == 0))
+    {
+        draw_centred(bitmap_named("boss_eye_hit"), boss->x, boss->y);
+    }
+    else
+    {
+        draw_centred(bitmap_named(boss_is_angry(boss) ? "boss_eye_angry" : "boss_eye"), boss->x, boss->y);
+    }
+
+    //the eye follows the player
+    look_x = player->x + bitmap_width(player->bmp)/2 - boss->x;
+    look_y = player->y + bitmap_height(player->bmp)/2 - boss->y;
+    distance = sqrt(look_x * look_x + look_y * look_y) + 1;
+    draw_centred(bitmap_named("boss_pupil"), boss->x + look_x / distance * 17, boss->y + look_y / distance * 17);
 }
 
 void draw_boss(const boss_data *boss, const player_data *player)
 //render the boss, its shots and its health
 {
     int i;
-    float look_x, look_y, distance;
+    int most_health = boss->kind == worm_boss ? WORM_HEALTH : BOSS_HEALTH;
+    bitmap shot = bitmap_named(boss->kind == worm_boss ? "worm_shot" : "boss_shot");
 
     if (boss->state == boss_warning)
     {
@@ -921,22 +1177,14 @@ void draw_boss(const boss_data *boss, const player_data *player)
     }
     else if (boss_is_here(boss))
     {
-        draw_centred(boss_blades(boss), boss->x, boss->y);
-
-        if (boss->hurt_frames > 0 || (boss->state == boss_dying && (boss->frames / 5) % 2 == 0))
+        if (boss->kind == worm_boss)
         {
-            draw_centred(bitmap_named("boss_eye_hit"), boss->x, boss->y);
+            draw_worm(boss);
         }
         else
         {
-            draw_centred(bitmap_named(boss_is_angry(boss) ? "boss_eye_angry" : "boss_eye"), boss->x, boss->y);
+            draw_eye_boss(boss, player);
         }
-
-        //the eye follows the player
-        look_x = player->x + bitmap_width(player->bmp)/2 - boss->x;
-        look_y = player->y + bitmap_height(player->bmp)/2 - boss->y;
-        distance = sqrt(look_x * look_x + look_y * look_y) + 1;
-        draw_centred(bitmap_named("boss_pupil"), boss->x + look_x / distance * 17, boss->y + look_y / distance * 17);
 
         if (boss->state == boss_dying)
         {
@@ -950,19 +1198,27 @@ void draw_boss(const boss_data *boss, const player_data *player)
         {
             fill_rectangle(ColorGrey, 248, 8, 304, 16);
             fill_rectangle(ColorBlack, 250, 10, 300, 12);
-            fill_rectangle(ColorRed, 250, 10, 300 * boss->health / BOSS_HEALTH, 12);
+            fill_rectangle(ColorRed, 250, 10, 300 * boss->health / most_health, 12);
         }
     }
     else if (boss->state == boss_beaten && boss->frames < 120)
     {
-        draw_text_centred(power_name(player->power), ColorYellow, 60, 400, 130);
+        draw_text_centred(power_name(boss->picked), ColorYellow, 60, 400, 130);
+    }
+
+    for (i = 0; i < MAX_BLASTS; i++)
+    {
+        if (boss->blasts[i].frames > 0)
+        {
+            draw_centred(bitmap_named("blast"), boss->blasts[i].x, boss->blasts[i].y);
+        }
     }
 
     for (i = 0; i < MAX_BOSS_SHOTS; i++)
     {
         if (boss->shots[i].active)
         {
-            draw_centred(bitmap_named("boss_shot"), boss->shots[i].x, boss->shots[i].y);
+            draw_centred(shot, boss->shots[i].x, boss->shots[i].y);
         }
     }
 }
@@ -1026,7 +1282,7 @@ void draw_game(const game_data *game)
     
     //draw_text("Ammo: ",  ColorYellow, load_font("retro.ttf", 24), 0, 570);
     draw_bitmap_named(game->player.bombs > 0 ? "bomb_lit" : "bomb", 5, 474); //its light is on when there's one ready to fire
-    draw_power(&game->player);
+    draw_powers(&game->player);
     draw_text(strbombs, ColorYellow, load_font("retro.ttf", 24), 50, 474);
     draw_bitmap_named("small_shield", 5, 512);
     draw_text(strshield, ColorYellow, load_font("retro.ttf", 24), 50, 512);
@@ -1101,6 +1357,12 @@ void update_player(player_data *player)
     for( i = 0; i < MAX_BULLETS; i++)
     {
         update_bullet(&player->player_bullet[i], true);
+
+        //ones that have bounced off the worm's head can leave on any side
+        if (offscreen(player->player_bullet[i].bmp, player->player_bullet[i].x, player->player_bullet[i].y))
+        {
+            player->player_bullet[i].active = false;
+        }
     }
 }
 
@@ -1264,10 +1526,15 @@ void update_leaving_alien(alien_data *alien)
     }
 }
 
-void start_boss(game_data *game)
+void start_boss(game_data *game, boss_kind kind)
 //sound the alarm, clear the screen of aliens, and stop the clocks so that the waves carry on from here after the fight
 {
     int i;
+
+    if (kind == worm_boss)
+    {
+        setup_worm(&game->boss);
+    }
 
     game->boss.state = boss_warning;
     game->boss.frames = 0;
@@ -1283,39 +1550,51 @@ void start_boss(game_data *game)
 }
 
 void drop_power_ups(game_data *game)
-//the boss is dead: hand out the points and a shield, and let the power-ups float out of it. Everything else waits for the player to choose.
+//the boss is dead: hand out the points and a shield, and let the power-ups the player doesn't have yet float out of it. Everything else waits for them to choose.
 {
-    int i;
+    int kind;
+    boss_data *boss = &game->boss;
 
-    game->boss.state = boss_reward;
-    game->boss.frames = 0;
-    game->boss.hovered = -1;
-    game->score += BOSS_REWARD;
+    boss->state = boss_reward;
+    boss->frames = 0;
+    boss->choice_count = 0;
+    boss->hovered = -1;
+    game->score += boss_reward_points(boss);
     game->player.shield += 1;
     play_sound_effect_named("shield_active");
 
-    for (i = 0; i < POWER_CHOICES; i++)
+    for (kind = rapid_fire; kind <= bomb_factory; kind++)
     {
-        game->boss.choices[i].kind = (power_kind) (rapid_fire + i);
-        game->boss.choices[i].x = game->boss.x;
-        game->boss.choices[i].y = game->boss.y;
+        if (!game->player.powers[kind])
+        {
+            boss->choices[boss->choice_count].kind = (power_kind) kind;
+            boss->choices[boss->choice_count].x = boss->x;
+            boss->choices[boss->choice_count].y = boss->y;
+            boss->choice_count ++;
+        }
     }
+}
+
+bool any_power(const player_data *player)
+//has the player beaten a boss?
+{
+    return player->powers[rapid_fire] || player->powers[auto_shield] || player->powers[bomb_factory];
 }
 
 int bomb_limit(const player_data *player)
-//how many bombs the player can carry. Twice as many after the boss, to make room for the doubled drops
+//how many bombs the player can carry. Twice as many after the first boss, to make room for the doubled drops
 {
-    return player->power == no_power ? max_bombs : max_bombs * 2;
+    return any_power(player) ? max_bombs * 2 : max_bombs;
 }
 
 int ammo_drop(const player_data *player)
-//how many bullets an ammo pickup is worth. Everything but shields is doubled after the boss, and rapid fire needs even more
+//how many bullets an ammo pickup is worth. Everything but shields is doubled after the first boss, and rapid fire needs even more
 {
-    if (player->power == rapid_fire)
+    if (player->powers[rapid_fire])
     {
         return RAPID_FIRE_AMMO_DROP;
     }
-    return player->power == no_power ? AMMO_DROP : AMMO_DROP * 2;
+    return any_power(player) ? AMMO_DROP * 2 : AMMO_DROP;
 }
 
 void take_power_up(game_data *game, power_kind kind)
@@ -1323,8 +1602,8 @@ void take_power_up(game_data *game, power_kind kind)
 {
     int i;
 
-    game->player.power = kind;
-    game->player.power_frames = 0;
+    game->player.powers[kind] = true;
+    game->boss.picked = kind;
 
     switch (kind)
     {
@@ -1362,14 +1641,14 @@ void update_choices(game_data *game)
 
     game->boss.hovered = -1;
 
-    for (i = 0; i < POWER_CHOICES; i++)
+    for (i = 0; i < game->boss.choice_count; i++)
     {
         choice = &game->boss.choices[i];
         bmp = power_bitmap(choice->kind);
 
         if (game->boss.frames <= POWER_FLY_FRAMES)
         {
-            choice->x += (180 + i * 220 - choice->x) * 0.12;
+            choice->x += (400 + (i - (game->boss.choice_count - 1) / 2.0) * 220 - choice->x) * 0.12;
             choice->y += (280 - choice->y) * 0.12;
         }
         else if (bitmap_collision(game->player.bmp, game->player.x, game->player.y, bmp, choice->x - bitmap_width(bmp)/2, choice->y - bitmap_height(bmp)/2))
@@ -1384,58 +1663,227 @@ void update_choices(game_data *game)
     }
 }
 
-void update_power(player_data *player)
+void update_powers(player_data *player)
 //auto-shield makes a new shield when there's none left, and the bomb factory makes bombs until the player can't carry any more
 {
-    if (player->power == auto_shield && player->shield == 0)
+    if (player->powers[auto_shield] && player->shield == 0)
     {
-        player->power_frames ++;
-        if (player->power_frames >= AUTO_SHIELD_FRAMES)
+        player->shield_frames ++;
+        if (player->shield_frames >= AUTO_SHIELD_FRAMES)
         {
-            player->power_frames = 0;
+            player->shield_frames = 0;
             player->shield = 1;
             play_sound_effect_named("shield_active");
         }
     }
-    else if (player->power == bomb_factory && player->bombs < bomb_limit(player))
+    else
     {
-        player->power_frames ++;
-        if (player->power_frames >= BOMB_FACTORY_FRAMES)
+        player->shield_frames = 0;
+    }
+
+    if (player->powers[bomb_factory] && player->bombs < bomb_limit(player))
+    {
+        player->bomb_frames ++;
+        if (player->bomb_frames >= BOMB_FACTORY_FRAMES)
         {
-            player->power_frames = 0;
+            player->bomb_frames = 0;
             player->bombs += 1;
             play_sound_effect_named("laser_recharge");
         }
     }
     else
     {
-        player->power_frames = 0;
+        player->bomb_frames = 0;
     }
 }
 
-void fire_boss_shot(boss_data *boss, float degrees)
-//fire a shot from the edge of the eye
+void fire_boss_shot(boss_data *boss, float x, float y, float degrees, float speed)
 {
     int i;
-    float dx = cos(degrees * DEGREES_TO_RADIANS);
-    float dy = sin(degrees * DEGREES_TO_RADIANS);
 
     for (i = 0; i < MAX_BOSS_SHOTS; i++)
     {
         if (!boss->shots[i].active)
         {
             boss->shots[i].active = true;
-            boss->shots[i].x = boss->x + dx * 50;
-            boss->shots[i].y = boss->y + dy * 50;
-            boss->shots[i].dx = dx * BOSS_SHOT_SPEED;
-            boss->shots[i].dy = dy * BOSS_SHOT_SPEED;
+            boss->shots[i].x = x;
+            boss->shots[i].y = y;
+            boss->shots[i].dx = cos(degrees * DEGREES_TO_RADIANS) * speed;
+            boss->shots[i].dy = sin(degrees * DEGREES_TO_RADIANS) * speed;
             break;
         }
     }
 }
 
-void update_boss(boss_data *boss)
-//move the boss and fire its spirals. The gaps between the shots have to stay wide enough for the player's ship.
+void add_blast(boss_data *boss, float x, float y)
+{
+    int i;
+
+    for (i = 0; i < MAX_BLASTS; i++)
+    {
+        if (boss->blasts[i].frames == 0)
+        {
+            boss->blasts[i].x = x;
+            boss->blasts[i].y = y;
+            boss->blasts[i].frames = BLAST_FRAMES;
+            break;
+        }
+    }
+}
+
+void choose_worm_target(worm_data *worm)
+//pick somewhere to go next. Every third time, and every second time once it's only a head, it goes for the player.
+{
+    int tries = 0;
+
+    worm->moves ++;
+    worm->lunging = worm->moves % (worm->piece_count == 0 ? 2 : 3) == 0;
+
+    if (worm->lunging)
+    {
+        worm->coil_frames = 50;
+        worm->target_frames = 170;
+    }
+    else
+    {
+        worm->target_frames = 240;
+        do //somewhere far enough away to make a proper sweep of it
+        {
+            worm->target_x = 80 + rnd_upto(640);
+            worm->target_y = 70 + rnd_upto(270); //mostly the top half, to leave the player some room
+            tries ++;
+        } while (tries < 8 && hypot(worm->target_x - worm->x, worm->target_y - worm->y) < 250);
+    }
+}
+
+void move_worm(boss_data *boss, const player_data *player)
+//steer the head and bring the body along behind it. The shorter it gets, the faster it goes.
+{
+    int i;
+    float want, turn, difference;
+    worm_data *worm = &boss->worm;
+    float speed = 2.4 + (WORM_PIECES - worm->piece_count) * 0.15;
+    float most_turn = speed * 0.8;
+
+    worm->target_frames --;
+    if (worm->target_frames <= 0 || hypot(worm->target_x - worm->x, worm->target_y - worm->y) < 50)
+    {
+        choose_worm_target(worm);
+    }
+
+    if (worm->lunging)
+    {
+        if (worm->coil_frames > 0) //line up on the player. They have until it stops coiling to get out of the way
+        {
+            worm->coil_frames --;
+            worm->target_x = player->x + bitmap_width(player->bmp)/2;
+            worm->target_y = player->y + bitmap_height(player->bmp)/2;
+            speed = speed * 0.5;
+            most_turn = 5;
+        }
+        else
+        {
+            speed = speed * 1.45;
+            most_turn = 1.5;
+        }
+    }
+
+    want = atan2(worm->target_y - worm->y, worm->target_x - worm->x) / DEGREES_TO_RADIANS;
+    if (!worm->lunging)
+    {
+        want += sin(boss->frames * 0.07) * 45; //slither
+    }
+
+    difference = fmod(want - worm->heading, 360); //turn whichever way is shorter
+    if (difference > 180) difference -= 360;
+    if (difference < -180) difference += 360;
+    turn = difference;
+    if (turn > most_turn) turn = most_turn;
+    if (turn < -most_turn) turn = -most_turn;
+    worm->heading = fmod(worm->heading + turn, 360);
+
+    worm->x += cos(worm->heading * DEGREES_TO_RADIANS) * speed;
+    worm->y += sin(worm->heading * DEGREES_TO_RADIANS) * speed;
+    boss->x = round(worm->x);
+    boss->y = round(worm->y);
+
+    worm->trail_left += speed;
+    while (worm->trail_left >= TRAIL_STEP)
+    {
+        worm->trail_left -= TRAIL_STEP;
+        worm->trail_newest = (worm->trail_newest + 1) % TRAIL_POINTS;
+        worm->trail_x[worm->trail_newest] = worm->x - cos(worm->heading * DEGREES_TO_RADIANS) * worm->trail_left;
+        worm->trail_y[worm->trail_newest] = worm->y - sin(worm->heading * DEGREES_TO_RADIANS) * worm->trail_left;
+    }
+
+    for (i = 0; i < worm->piece_count; i++)
+    {
+        if (worm->pieces[i].hurt_frames > 0) worm->pieces[i].hurt_frames --;
+
+        //when a piece in front has gone, close the gap
+        if (worm->pieces[i].distance > WORM_NECK + i * WORM_SPACING)
+        {
+            worm->pieces[i].distance -= 2;
+        }
+    }
+}
+
+void update_worm(boss_data *boss, const player_data *player)
+{
+    float x, y;
+    int piece;
+    worm_data *worm = &boss->worm;
+
+    move_worm(boss, player);
+
+    if (boss->state == boss_arriving)
+    {
+        if (worm->x > 250)
+        {
+            boss->state = boss_fighting;
+            boss->frames = 0;
+        }
+    }
+    else if (boss->frames % 100 == 0 && worm->piece_count > 0)
+    {
+        //one of its pieces shoots at the player
+        piece = rnd_upto(worm->piece_count);
+        worm_trail(worm, worm->pieces[piece].distance, &x, &y);
+        fire_boss_shot(boss, x, y, atan2(player->y + 44 - y, player->x + 43 - x) / DEGREES_TO_RADIANS, 3.5);
+    }
+}
+
+void destroy_worm_piece(boss_data *boss, int piece)
+//blow a piece out of the body. It throws off a few shots, and the ones behind it move up.
+{
+    int i;
+    float x, y;
+    int turn = rnd_upto(60);
+    worm_data *worm = &boss->worm;
+
+    worm_trail(worm, worm->pieces[piece].distance, &x, &y);
+    add_blast(boss, x, y);
+    play_sound_effect_named("explosion");
+
+    for (i = 0; i < 6; i++)
+    {
+        fire_boss_shot(boss, x, y, turn + i * 60, 2.5);
+    }
+
+    for (i = piece; i < worm->piece_count - 1; i++)
+    {
+        worm->pieces[i] = worm->pieces[i + 1];
+    }
+    worm->piece_count --;
+
+    if (worm->piece_count == 0)
+    {
+        play_sound_effect_named("alarm"); //now it's angry
+    }
+}
+
+void update_boss(boss_data *boss, const player_data *player)
+//move the boss and its shots. The first boss fires spirals. The gaps between the shots have to stay wide enough for the player's ship.
 {
     int i;
     int arms = 2;           //how many spirals at once
@@ -1454,7 +1902,16 @@ void update_boss(boss_data *boss)
     if (boss->rage_frames > 0) boss->rage_frames --;
     if (boss->touch_frames > 0) boss->touch_frames --;
 
-    switch (boss->state)
+    for (i = 0; i < MAX_BLASTS; i++)
+    {
+        if (boss->blasts[i].frames > 0) boss->blasts[i].frames --;
+    }
+
+    if (boss->kind == worm_boss && (boss->state == boss_arriving || boss->state == boss_fighting))
+    {
+        update_worm(boss, player);
+    }
+    else switch (boss->state)
     {
         case boss_warning:
             if (boss->frames > BOSS_WARNING_FRAMES)
@@ -1484,7 +1941,10 @@ void update_boss(boss_data *boss)
             {
                 for (i = 0; i < arms; i++)
                 {
-                    fire_boss_shot(boss, boss->angle + i * 360 / arms);
+                    float degrees = boss->angle + i * 360 / arms;
+
+                    //from the edge of the eye
+                    fire_boss_shot(boss, boss->x + cos(degrees * DEGREES_TO_RADIANS) * 50, boss->y + sin(degrees * DEGREES_TO_RADIANS) * 50, degrees, BOSS_SHOT_SPEED);
                 }
             }
         break;
@@ -1776,18 +2236,105 @@ void hit_boss(boss_data *boss, bullet shots[], int count)
     }
 }
 
+bool worm_touches(const worm_data *worm, bitmap bmp, int x, int y, int *piece)
+//
+// Is this bitmap touching the worm? If so, piece says which piece of its body, or -1 for the head
+//
+{
+    int i;
+    float piece_x, piece_y;
+    bitmap picture = worm_head_bitmap(worm);
+
+    *piece = -1;
+    if (bitmap_collision(picture, round(worm->x) - bitmap_width(picture)/2, round(worm->y) - bitmap_height(picture)/2, bmp, x, y))
+    {
+        return true;
+    }
+
+    for (i = 0; i < worm->piece_count; i++)
+    {
+        picture = worm_piece_at(worm, i, &piece_x, &piece_y);
+        if (bitmap_collision(picture, round(piece_x) - bitmap_width(picture)/2, round(piece_y) - bitmap_height(picture)/2, bmp, x, y))
+        {
+            *piece = i;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void hit_worm(boss_data *boss, bullet shots[], int count, bool can_bounce)
+//
+// Shots hurt the piece they hit. The head is armoured until the body has gone: bullets bounce off it, and a bomb's shots do nothing.
+//
+{
+    int i, piece;
+    worm_data *worm = &boss->worm;
+
+    for (i = 0; i < count; i++)
+    {
+        if (shots[i].active && boss->health > 0
+            && !(can_bounce && shots[i].dy < 0) //already bounced
+            && worm_touches(worm, shots[i].bmp, shots[i].x, shots[i].y, &piece))
+        {
+            if (piece >= 0)
+            {
+                shots[i].active = false;
+                boss->health --;
+                worm->pieces[piece].health --;
+                worm->pieces[piece].hurt_frames = 4;
+                play_sound_effect_named("shield_impact");
+                if (worm->pieces[piece].health <= 0)
+                {
+                    destroy_worm_piece(boss, piece);
+                }
+            }
+            else if (worm->piece_count == 0)
+            {
+                shots[i].active = false;
+                boss->health --;
+                worm->head_health --;
+                boss->hurt_frames = 4;
+                play_sound_effect_named("shield_impact");
+            }
+            else if (can_bounce)
+            {
+                shots[i].dx = rnd_upto(17) - 8;
+                shots[i].dy = -10;
+                play_sound_effect_named("clink");
+            }
+            else
+            {
+                shots[i].active = false;
+            }
+        }
+    }
+}
+
 void check_boss_collision(boss_data *boss, player_data *player, bomb_data *bomb)
 //
 // Check collisions between the boss, its shots, the player and the player's shots
 //
 {
-    int i;
-    bitmap shot = bitmap_named("boss_shot");
+    int i, piece;
+    bool touching;
+    bitmap shot = bitmap_named("boss_shot"); //the worm's shots are the same size and shape
 
     if (boss->state == boss_arriving || boss->state == boss_fighting)
     {
-        hit_boss(boss, player->player_bullet, MAX_BULLETS);
-        hit_boss(boss, bomb->shots, MAX_BOMB_SHOTS);
+        if (boss->kind == worm_boss)
+        {
+            hit_worm(boss, player->player_bullet, MAX_BULLETS, true);
+            hit_worm(boss, bomb->shots, MAX_BOMB_SHOTS, false);
+            touching = worm_touches(&boss->worm, player->bmp, player->x, player->y, &piece);
+        }
+        else
+        {
+            hit_boss(boss, player->player_bullet, MAX_BULLETS);
+            hit_boss(boss, bomb->shots, MAX_BOMB_SHOTS);
+            touching = boss_touches(boss, player->bmp, player->x, player->y);
+        }
 
         if (boss->health <= 0)
         {
@@ -1798,7 +2345,7 @@ void check_boss_collision(boss_data *boss, player_data *player, bomb_data *bomb)
                 boss->shots[i].active = false;
             }
         }
-        else if (boss->touch_frames == 0 && boss_touches(boss, player->bmp, player->x, player->y))
+        else if (boss->touch_frames == 0 && touching)
         {
             hurt_player(player);
             boss->touch_frames = 60; //a second to get away before it hurts again
@@ -1861,7 +2408,7 @@ void check_item_collision(item_data *item, player_data *player, int *score)
             case bomb:
             {
                 //with no room for another bomb, the pickup is just worth its points
-                player->bombs += player->power == no_power ? 1 : 2;
+                player->bombs += any_power(player) ? 2 : 1;
                 if (player->bombs > bomb_limit(player))
                 {
                     player->bombs = bomb_limit(player);
@@ -1882,6 +2429,7 @@ void update_game(game_data *game)
 //update all of the game data
 {
     int i;
+    int seconds = timer_ticks(game->game_time)/1000;
 
     update_player(&game->player);
     update_bomb(&game->bomb);
@@ -1901,11 +2449,20 @@ void update_game(game_data *game)
        
     }
 
-    if (game->boss.state == boss_waiting && timer_ticks(game->game_time)/1000 >= boss_time)
+    if (game->boss.state == boss_waiting && skip_first_boss && seconds >= 1)
     {
-        start_boss(game);
+        start_boss(game, eye_boss);
+        drop_power_ups(game);
     }
-    update_boss(&game->boss);
+    else if (game->boss.state == boss_waiting && seconds >= boss_time)
+    {
+        start_boss(game, eye_boss);
+    }
+    else if (game->boss.state == boss_beaten && game->boss.kind == eye_boss && seconds >= worm_time)
+    {
+        start_boss(game, worm_boss);
+    }
+    update_boss(&game->boss, &game->player);
     check_boss_collision(&game->boss, &game->player, &game->bomb);
     if (game->boss.state == boss_dying && game->boss.frames > BOSS_DYING_FRAMES)
     {
@@ -1917,7 +2474,7 @@ void update_game(game_data *game)
         update_choices(game);
         reset_timer(game->score_timer); //no points for hanging around here
     }
-    update_power(&game->player);
+    update_powers(&game->player);
 
     //nothing new drops while the player is choosing, for the same reason
     if (game->boss.state != boss_reward || game->items.active)
@@ -1930,7 +2487,7 @@ void update_game(game_data *game)
     //(the score timer has to pass more than SCORE_TIME_DELAY whole seconds, so points come every 2 seconds)
   
 
-    if( timer_ticks(game->game_time)/1000 >= 120 && !boss_is_here(&game->boss))
+    if( timer_ticks(game->game_time)/1000 >= 120 && !(boss_is_here(&game->boss) && game->boss.kind == eye_boss))
     {
         game->wave = 4;
         if(timer_ticks(game->score_timer)/1000 > SCORE_TIME_DELAY)

@@ -164,6 +164,7 @@
       gameReady = true;
       if (TEST) tuneBomb();
       if (TEST && /[?&]boss\b/.test(location.search)) Module._set_boss_time(5);
+      if (TEST && /[?&]worm\b/.test(location.search)) Module._skip_to_worm();
     },
     canvas: document.getElementById('canvas'),
     print: function (t) { console.log(t); },
