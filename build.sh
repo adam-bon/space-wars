@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
 # Builds the web version of Space Wars into docs/ (served by GitHub Pages).
+#   ./build.sh        the live game, in docs/
+#   ./build.sh test   the test site, in docs/test/
 # Needs Emscripten (emcc) on the PATH.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 OUT=docs
+EXTRA=
+if [ "${1:-}" = test ]; then
+  OUT=docs/test
+  EXTRA=-sSINGLE_FILE=1   # all in index.html, so a refresh always gets the latest
+fi
 mkdir -p "$OUT/Resources"
 
 # The game's main() is renamed so lib/swingame_web.c can wrap it.
-emcc -c src/SpaceWars.c -o "$OUT/../build_spacewars.o" -Ilib -std=c99 -O2 -Dmain=spacewars_main
-emcc "$OUT/../build_spacewars.o" lib/swingame_web.c \
+emcc -c src/SpaceWars.c -o build_spacewars.o -Ilib -std=c99 -O2 -Dmain=spacewars_main
+emcc build_spacewars.o lib/swingame_web.c lib/tuning.c $EXTRA \
   -Ilib -std=c99 -O2 \
   -sASYNCIFY -sASYNCIFY_STACK_SIZE=65536 \
   -sFORCE_FILESYSTEM=1 \
@@ -36,7 +43,9 @@ EOF
 cp high_scores.dat "$OUT/high_scores.dat"
 touch "$OUT/.nojekyll"
 
-# Offline play. Last, because it lists and hashes everything above.
-python3 web/make_offline.py "$OUT"
-rm -f "$OUT/../build_spacewars.o"
+if [ "$OUT" = docs ]; then
+  # Offline play. Last, because it lists and hashes everything above.
+  python3 web/make_offline.py "$OUT"
+fi
+rm -f build_spacewars.o
 echo "Built $OUT/"

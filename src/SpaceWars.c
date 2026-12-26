@@ -32,11 +32,19 @@
 #define MAX_ALIENS 20 //<-MUST be divisible by 4!
 #define MAX_ITEMS 2
 #define MAX_ALIEN_BULLET_SPEED 3
+#define MAX_BOMB_SHOTS 15
+#define BLAST_FRAMES 12 //how long the bomb's flash stays on screen
+#define DEGREES_TO_RADIANS 0.0174532925
+
+//How strong the bomb is. These are variables so that the test site can change them during a game (see lib/tuning.c).
+int bomb_chance = 20; //out of every 100 pickups, how many are bombs
+int bomb_shots = 5;   //how many shots the bomb fires. Each one can kill one alien, so 5 is worth the same as an ammo pickup
+int bomb_angle = 60;  //how wide the cone of shots is, in degrees
 
 
 typedef enum alien_kind {shooter, charger, stalker} alien_kind; //type of alien
 
-typedef enum item_kind {ammo, shield} item_kind; //the pickups/powerups
+typedef enum item_kind {ammo, shield, bomb} item_kind; //the pickups/powerups
 
 typedef struct item {
 
@@ -59,8 +67,17 @@ typedef struct bullet {
     bool active;         //has the bullet been fired?
     bitmap bmp;          //the bullet's bitmap
     int x, y;            //a location
-    int dy;              //a y movement
+    int dx, dy;          //an x and y movement (only a bomb's shots move sideways)
 } bullet;
+
+typedef struct bomb_data {
+//
+// When the player touches a bomb pickup, it goes off and sprays a cone of shots up the screen
+//
+    bullet shots[MAX_BOMB_SHOTS];
+    int blast_x, blast_y;   //where it went off
+    int blast_frames;       //how many more frames to draw the flash for
+} bomb_data;
 
 typedef struct alien_data {
 //
@@ -113,6 +130,7 @@ typedef struct game_data {
     player_data player;                 // There is one player
     alien_data aliens[MAX_ALIENS];      // There is an array of aliens
     item_data items;                    // Items spawn with aid the player
+    bomb_data bomb;                     // The shots and flash from the last bomb to go off
     timer game_time;                     // Keeps track over overall game time
     timer score_timer;                  //this is used to increase the players score as time passes. This one will be reset each time the score is incrememted.
     high_score high_scores[MAX_HIGH_SCORES];
@@ -141,6 +159,10 @@ void load_resources()
     load_bitmap_named("ammo", "ammo.png");
     load_bitmap_named("small_shield", "small_shield.png");
     load_bitmap_named("shield", "shield.png");
+    load_bitmap_named("bomb", "bomb.png");
+    load_bitmap_named("bomb_lit", "bomb_lit.png");
+    load_bitmap_named("bombshot", "bombshot.png");
+    load_bitmap_named("blast", "blast.png");
 
     load_bitmap_named("gameover", "gameover@2x.png");
 
@@ -179,6 +201,8 @@ bullet setup_bullet(bool is_players)
 //function to initialise a bullet.
 {
     bullet result;
+
+    result.dx = 0;
 
     if (is_players)
     {
@@ -283,6 +307,8 @@ bitmap item_bitmap(item_kind kind)
                     break;
         case shield: result = bitmap_named("small_shield");
                     break;
+        case bomb: result = bitmap_named("bomb");
+                    break;
 
         default: result = 0;
     }
@@ -296,7 +322,14 @@ void random_item(item_data *item)
 {
 
         item->active = false;
-        item->kind = rnd_upto(2); //random chance for a shield or ammo to spawn
+        if (rnd_upto(100) < bomb_chance)
+        {
+            item->kind = bomb;
+        }
+        else
+        {
+            item->kind = rnd_upto(2); //random chance for a shield or ammo to spawn
+        }
 
         item->bmp = item_bitmap(item->kind);
         item->item_timer = create_timer();
@@ -323,6 +356,20 @@ void setup_player(player_data *player)
 
 }
 
+void setup_bomb(bomb_data *bomb)
+//no shots or flash until a bomb goes off
+{
+    int i;
+
+    bomb->blast_frames = 0;
+
+    for (i = 0; i < MAX_BOMB_SHOTS; i++)
+    {
+        bomb->shots[i] = setup_bullet(true);
+        bomb->shots[i].bmp = bitmap_named("bombshot");
+    }
+}
+
 void setup_game(game_data *game)
 //
 // Initialise the game data
@@ -336,6 +383,7 @@ void setup_game(game_data *game)
     start_timer(game->score_timer);
     setup_aliens(game->aliens);
     random_item(&game->items);
+    setup_bomb(&game->bomb);
     setup_player(&game->player);
    
 }
@@ -511,8 +559,34 @@ void draw_items(item_data item)
     if (item.active)
     {
         draw_bitmap(item.bmp, item.x, item.y);
+
+        //a bomb's light blinks, so that it doesn't get mistaken for ammo or a shield
+        if (item.kind == bomb && (timer_ticks(item.item_timer)/250) % 2 == 0)
+        {
+            draw_bitmap_named("bomb_lit", item.x, item.y);
+        }
     }
 
+}
+
+void draw_bomb(bomb_data bomb)
+//render the flash and the shots of a bomb that has gone off
+{
+    int i;
+    bitmap blast = bitmap_named("blast");
+
+    if (bomb.blast_frames > 0)
+    {
+        draw_bitmap(blast, bomb.blast_x - bitmap_width(blast)/2, bomb.blast_y - bitmap_height(blast)/2);
+    }
+
+    for (i = 0; i < MAX_BOMB_SHOTS; i++)
+    {
+        if (bomb.shots[i].active)
+        {
+            draw_bitmap(bomb.shots[i].bmp, bomb.shots[i].x, bomb.shots[i].y);
+        }
+    }
 }
 
 void draw_aliens(alien_data alien)
@@ -556,6 +630,7 @@ void draw_game(const game_data *game)
     clear_screen_to(ColorBlack);
     draw_bitmap_named("background", 0,0);
 
+    draw_bomb (game->bomb);
     draw_player (game->player);
     draw_items (game->items);
     
@@ -590,6 +665,7 @@ void update_bullet(bullet *b, bool is_players)
     {
     	if(is_players)
     	{
+        	b->x += b->dx;
         	b->y -= b->dy;
         	if(b->y < 0)
         	{
@@ -640,6 +716,50 @@ void update_player(player_data *player)
     for( i = 0; i < MAX_BULLETS; i++)
     {
         update_bullet(&player->player_bullet[i], true);
+    }
+}
+
+void explode_bomb(bomb_data *bomb, int x, int y)
+//the bomb goes off at x, y: fire a cone of shots up the screen, spread evenly from one edge of the cone to the other
+{
+    int i;
+    double angle;
+
+    for (i = 0; i < bomb_shots && i < MAX_BOMB_SHOTS; i++)
+    {
+        angle = 0; //straight up
+        if (bomb_shots > 1)
+        {
+            angle = (-bomb_angle / 2.0 + (double) bomb_angle * i / (bomb_shots - 1)) * DEGREES_TO_RADIANS;
+        }
+
+        bomb->shots[i].active = true;
+        bomb->shots[i].x = x - bitmap_width(bomb->shots[i].bmp)/2;
+        bomb->shots[i].y = y - bitmap_height(bomb->shots[i].bmp)/2;
+        bomb->shots[i].dx = round(sin(angle) * BULLET_SPEED);
+        bomb->shots[i].dy = round(cos(angle) * BULLET_SPEED);
+    }
+
+    bomb->blast_x = x;
+    bomb->blast_y = y;
+    bomb->blast_frames = BLAST_FRAMES;
+
+    play_sound_effect_named("explosion");
+}
+
+void update_bomb(bomb_data *bomb)
+//move the bomb's shots and count down its flash
+{
+    int i;
+
+    if (bomb->blast_frames > 0)
+    {
+        bomb->blast_frames --;
+    }
+
+    for (i = 0; i < MAX_BOMB_SHOTS; i++)
+    {
+        update_bullet(&bomb->shots[i], true);
     }
 }
 
@@ -931,6 +1051,25 @@ void check_alien_collision(alien_data *alien, player_data *player, int *score, t
     }
 }
 
+void check_bomb_collision(alien_data *alien, bomb_data *bomb, int *score)
+//
+// Check collisions between an alien and the bomb's shots. Each shot is used up by the alien it hits.
+//
+{
+    int i;
+
+    for (i = 0; i < MAX_BOMB_SHOTS; i++)
+    {
+        if (alien->alive && bullet_hit_alien(alien, &bomb->shots[i]))
+        {
+            play_sound_effect_named("explosion");
+            kill_alien(alien);
+            *score += 50;
+            bomb->shots[i].active = false;
+        }
+    }
+}
+
 bool item_hit_player(const player_data *player,  const item_data *item)
 {
 //
@@ -946,7 +1085,7 @@ bool item_hit_player(const player_data *player,  const item_data *item)
     return result;
 }
 
-void check_item_collision(item_data *item, player_data *player, int *score)
+void check_item_collision(item_data *item, player_data *player, bomb_data *bomb_effect, int *score)
 //
 // Check collisions between an item and a player
 //
@@ -973,6 +1112,13 @@ void check_item_collision(item_data *item, player_data *player, int *score)
                 random_item(item);
             }
             break;
+            case bomb:
+            {
+                explode_bomb(bomb_effect, item->x + bitmap_width(item->bmp)/2, item->y + bitmap_height(item->bmp)/2);
+                *score += 50;
+                random_item(item);
+            }
+            break;
         }
             
            
@@ -986,16 +1132,18 @@ void update_game(game_data *game)
     int i;
 
     update_player(&game->player);
+    update_bomb(&game->bomb);
 
     for (i = 0; i < MAX_ALIENS; i++)
     {
         check_alien_collision(&game->aliens[i], &game->player, &game->score, game->game_time);
+        check_bomb_collision(&game->aliens[i], &game->bomb, &game->score);
         update_aliens(&game->aliens[i], &game->player);
        
     }
 
     update_items(&game->items);
-    check_item_collision(&game->items, &game->player, &game->score);
+    check_item_collision(&game->items, &game->player, &game->bomb, &game->score);
 
     //increase score increment each second the player survives if a new wave is reached:
     //(the score timer has to pass more than SCORE_TIME_DELAY whole seconds, so points come every 2 seconds)
